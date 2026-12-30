@@ -94,6 +94,11 @@ export function ProblemWorkspacePage() {
   };
 
   const handleRun = async () => {
+    if (!code.trim()) {
+      setExecError('Source code cannot be empty.');
+      setBottomTab('output');
+      return;
+    }
     setRunning(true);
     setExecError('');
     setExecResult(null);
@@ -116,6 +121,11 @@ export function ProblemWorkspacePage() {
   const handleSubmit = async () => {
     if (!user) {
       setExecError('Please sign in to submit solutions and track your progress.');
+      setBottomTab('output');
+      return;
+    }
+    if (!code.trim()) {
+      setExecError('Source code cannot be empty.');
       setBottomTab('output');
       return;
     }

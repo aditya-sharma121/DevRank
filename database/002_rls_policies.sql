@@ -45,7 +45,18 @@ CREATE POLICY "Users can update own profile (excluding privileged fields)"
   USING (auth.uid() = id)
   WITH CHECK (
     auth.uid() = id
-    AND role = (SELECT role FROM public.profiles WHERE id = auth.uid())
+    AND role = (SELECT p.role FROM public.profiles p WHERE p.id = auth.uid())
+    AND total_points = (SELECT p.total_points FROM public.profiles p WHERE p.id = auth.uid())
+    AND xp = (SELECT p.xp FROM public.profiles p WHERE p.id = auth.uid())
+    AND level = (SELECT p.level FROM public.profiles p WHERE p.id = auth.uid())
+    AND rating = (SELECT p.rating FROM public.profiles p WHERE p.id = auth.uid())
+    AND current_streak = (SELECT p.current_streak FROM public.profiles p WHERE p.id = auth.uid())
+    AND longest_streak = (SELECT p.longest_streak FROM public.profiles p WHERE p.id = auth.uid())
+    AND solved_count = (SELECT p.solved_count FROM public.profiles p WHERE p.id = auth.uid())
+    AND easy_solved = (SELECT p.easy_solved FROM public.profiles p WHERE p.id = auth.uid())
+    AND medium_solved = (SELECT p.medium_solved FROM public.profiles p WHERE p.id = auth.uid())
+    AND hard_solved = (SELECT p.hard_solved FROM public.profiles p WHERE p.id = auth.uid())
+    AND last_solved_date IS NOT DISTINCT FROM (SELECT p.last_solved_date FROM public.profiles p WHERE p.id = auth.uid())
   );
 
 CREATE POLICY "Admins can manage all profiles"
@@ -91,11 +102,9 @@ CREATE POLICY "Admins can manage contest problems"
   ON public.contest_problems FOR ALL USING (public.is_admin());
 
 -- SUBMISSIONS (users can only read their own submissions; admins read all)
+-- Writes happen exclusively via the backend service-role client after Judge0 evaluation.
 CREATE POLICY "Users can read own submissions"
   ON public.submissions FOR SELECT USING (auth.uid() = user_id OR public.is_admin());
-
-CREATE POLICY "Users can insert own submissions via backend service"
-  ON public.submissions FOR INSERT WITH CHECK (auth.uid() = user_id);
 
 -- USER PROGRESS
 CREATE POLICY "Users can read own progress"
@@ -113,7 +122,13 @@ CREATE POLICY "Contest participants viewable by everyone"
   ON public.contest_participants FOR SELECT USING (true);
 
 CREATE POLICY "Users can register themselves for contests"
-  ON public.contest_participants FOR INSERT WITH CHECK (auth.uid() = user_id);
+  ON public.contest_participants FOR INSERT
+  WITH CHECK (
+    auth.uid() = user_id
+    AND score = 0
+    AND penalty_seconds = 0
+    AND solved_count = 0
+  );
 
 -- CONTEST SUBMISSIONS
 CREATE POLICY "Users can read own contest submissions"
@@ -127,7 +142,18 @@ CREATE POLICY "Authenticated users can create discussions"
   ON public.discussions FOR INSERT WITH CHECK (auth.uid() = user_id);
 
 CREATE POLICY "Authors or admins can update discussions"
-  ON public.discussions FOR UPDATE USING (auth.uid() = user_id OR public.is_admin());
+  ON public.discussions FOR UPDATE
+  USING (auth.uid() = user_id OR public.is_admin())
+  WITH CHECK (
+    public.is_admin()
+    OR (
+      auth.uid() = user_id
+      AND is_pinned = (SELECT d.is_pinned FROM public.discussions d WHERE d.id = id)
+      AND is_locked = (SELECT d.is_locked FROM public.discussions d WHERE d.id = id)
+      AND upvotes_count = (SELECT d.upvotes_count FROM public.discussions d WHERE d.id = id)
+      AND comments_count = (SELECT d.comments_count FROM public.discussions d WHERE d.id = id)
+    )
+  );
 
 CREATE POLICY "Authors or admins can delete discussions"
   ON public.discussions FOR DELETE USING (auth.uid() = user_id OR public.is_admin());

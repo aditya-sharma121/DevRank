@@ -27,6 +27,7 @@ export function DiscussPage() {
 
   const loadPosts = () => {
     setLoading(true);
+    setError('');
     const qs = new URLSearchParams({ sort, category });
     if (problemFilter) qs.set('problemSlug', problemFilter);
     api
@@ -35,6 +36,7 @@ export function DiscussPage() {
         setPosts(d.discussions || []);
         setDbConnected(d.databaseConnected !== false);
       })
+      .catch((err) => setError(err.message || 'Failed to load discussions.'))
       .finally(() => setLoading(false));
   };
 
@@ -70,7 +72,10 @@ export function DiscussPage() {
   };
 
   const handleVote = async (targetType, targetId, value) => {
-    if (!user) return;
+    if (!user) {
+      setError('Please sign in to vote on discussions and replies.');
+      return;
+    }
     try {
       const res = await api.post('/discussions/vote', { targetType, targetId, value });
       if (targetType === 'discussion') {
@@ -79,8 +84,8 @@ export function DiscussPage() {
       } else {
         setComments((prev) => prev.map((c) => (c.id === targetId ? { ...c, upvotes_count: res.upvotes_count } : c)));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err.message || 'Failed to register vote.');
     }
   };
 
@@ -90,6 +95,9 @@ export function DiscussPage() {
     try {
       const res = await api.post(`/discussions/${activePost.id}/comments`, { content: replyText });
       setComments((prev) => [...prev, res.comment]);
+      setPosts((prev) =>
+        prev.map((p) => (p.id === activePost.id ? { ...p, comments_count: (p.comments_count || 0) + 1 } : p))
+      );
       setReplyText('');
     } catch (err) {
       setError(err.message);
@@ -152,6 +160,10 @@ export function DiscussPage() {
           <option value="comments">Most Discussed</option>
         </select>
       </div>
+
+      {!showCreate && error && (
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm">{error}</div>
+      )}
 
       {loading ? (
         <LoadingSpinner label="Loading discussions..." />

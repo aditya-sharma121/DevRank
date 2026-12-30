@@ -134,9 +134,14 @@ export async function executeWithJudge0({
   }
 
   if (!response.ok) {
+    const contentType = response.headers.get('content-type') || '';
     const bodyText = await response.text().catch(() => '');
+    const isHtml = contentType.includes('text/html') || /^\s*<!doctype html/i.test(bodyText);
+    const detail = isHtml
+      ? 'Upstream execution service is temporarily unavailable.'
+      : bodyText.replace(/\s+/g, ' ').trim().slice(0, 200);
     const err = new Error(
-      `Judge0 execution service returned HTTP ${response.status}. ${bodyText.slice(0, 200)}`
+      `Judge0 execution service returned HTTP ${response.status}.${detail ? ` ${detail}` : ''}`
     );
     err.statusCode = 503;
     err.code = 'EXECUTION_SERVICE_ERROR';

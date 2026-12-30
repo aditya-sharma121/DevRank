@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Save, CheckCircle2 } from 'lucide-react';
 import { api } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -20,6 +20,20 @@ export function SettingsPage() {
   });
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!profile) return;
+    setForm({
+      username: profile.username || '',
+      full_name: profile.full_name || '',
+      bio: profile.bio || '',
+      country: profile.country || '',
+      preferred_language: profile.preferred_language || 'python',
+      github_url: profile.github_url || '',
+      linkedin_url: profile.linkedin_url || '',
+      website_url: profile.website_url || '',
+    });
+  }, [profile]);
 
   const handleSave = async (e) => {
     e.preventDefault();

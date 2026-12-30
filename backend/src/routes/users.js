@@ -6,6 +6,15 @@ import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
 
+const safeHttpUrl = z
+  .string()
+  .max(200)
+  .refine(
+    (val) => val === '' || /^https?:\/\//i.test(val),
+    'URL must start with http:// or https://'
+  )
+  .optional();
+
 const updateProfileSchema = z.object({
   username: z.string().min(3).max(32).regex(/^[a-zA-Z0-9_]+$/).optional(),
   full_name: z.string().max(100).optional(),
@@ -13,9 +22,9 @@ const updateProfileSchema = z.object({
   country: z.string().max(64).optional(),
   preferred_language: z.enum(['python', 'cpp', 'java', 'c']).optional(),
   theme: z.enum(['dark', 'light']).optional(),
-  github_url: z.string().max(200).optional(),
-  linkedin_url: z.string().max(200).optional(),
-  website_url: z.string().max(200).optional(),
+  github_url: safeHttpUrl,
+  linkedin_url: safeHttpUrl,
+  website_url: safeHttpUrl,
 });
 
 // GET /api/users/me/dashboard — Real user statistics from PostgreSQL

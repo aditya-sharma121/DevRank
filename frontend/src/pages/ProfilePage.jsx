@@ -29,6 +29,7 @@ export function ProfilePage() {
     );
   }
 
+  const safeUrl = (url) => (url && /^https?:\/\//i.test(url) ? url : null);
   const { profile, badges, recentSubmissions } = data;
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-fade-in">
@@ -42,9 +43,9 @@ export function ProfilePage() {
           {profile.bio && <p className="text-sm text-slate-600 dark:text-slate-300 mt-2">{profile.bio}</p>}
           <div className="flex flex-wrap gap-4 mt-3 text-xs text-slate-500">
             {profile.country && <span>{profile.country}</span>}
-            {profile.github_url && <a href={profile.github_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Github className="w-3.5 h-3.5" /> GitHub</a>}
-            {profile.linkedin_url && <a href={profile.linkedin_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Linkedin className="w-3.5 h-3.5" /> LinkedIn</a>}
-            {profile.website_url && <a href={profile.website_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Globe className="w-3.5 h-3.5" /> Website</a>}
+            {safeUrl(profile.github_url) && <a href={safeUrl(profile.github_url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Github className="w-3.5 h-3.5" /> GitHub</a>}
+            {safeUrl(profile.linkedin_url) && <a href={safeUrl(profile.linkedin_url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Linkedin className="w-3.5 h-3.5" /> LinkedIn</a>}
+            {safeUrl(profile.website_url) && <a href={safeUrl(profile.website_url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:text-indigo-500"><Globe className="w-3.5 h-3.5" /> Website</a>}
           </div>
         </div>
         <div className="flex gap-4 text-center">

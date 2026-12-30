@@ -9,24 +9,30 @@ export function SubmissionsPage() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [langFilter, setLangFilter] = useState('All');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
 
   useEffect(() => {
     setLoading(true);
+    setError('');
     const qs = new URLSearchParams({ status: statusFilter, language: langFilter });
     api
       .get(`/submissions?${qs}`)
       .then((d) => setSubmissions(d.submissions || []))
-      .catch(() => setSubmissions([]))
+      .catch((err) => {
+        setSubmissions([]);
+        setError(err.message || 'Failed to load submissions.');
+      })
       .finally(() => setLoading(false));
   }, [statusFilter, langFilter]);
 
   const openCode = async (id) => {
+    setError('');
     try {
       const res = await api.get(`/submissions/${id}`);
       setSelected(res.submission);
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err.message || 'Failed to open submission.');
     }
   };
 
@@ -55,6 +61,10 @@ export function SubmissionsPage() {
           </select>
         </div>
       </div>
+
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm">{error}</div>
+      )}
 
       {loading ? (
         <LoadingSpinner label="Loading submissions..." />

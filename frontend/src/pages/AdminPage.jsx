@@ -10,6 +10,7 @@ export function AdminPage() {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const [newProb, setNewProb] = useState({
     slug: '',
@@ -54,9 +55,12 @@ export function AdminPage() {
 
   const handleAddProblem = async (e) => {
     e.preventDefault();
+    setError('');
+    setNotice('');
     try {
       await api.post('/admin/problems', { ...newProb, points: Number(newProb.points) });
       setNewProb({ slug: '', title: '', description: '', difficulty: 'Easy', category: 'Arrays & Hashing', points: 10 });
+      setNotice('Problem created successfully.');
       loadAll();
     } catch (err) {
       setError(err.message);
@@ -65,12 +69,21 @@ export function AdminPage() {
 
   const handleDeleteProblem = async (id) => {
     if (!window.confirm('Delete this problem permanently?')) return;
-    await api.del(`/admin/problems/${id}`);
-    loadAll();
+    setError('');
+    setNotice('');
+    try {
+      await api.del(`/admin/problems/${id}`);
+      setNotice('Problem deleted.');
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const handleCreateContest = async (e) => {
     e.preventDefault();
+    setError('');
+    setNotice('');
     try {
       await api.post('/admin/contests', {
         ...newContest,
@@ -78,6 +91,7 @@ export function AdminPage() {
         end_time: new Date(newContest.end_time).toISOString(),
       });
       setNewContest({ slug: '', title: '', description: '', difficulty: 'Mixed', start_time: '', end_time: '' });
+      setNotice('Contest published successfully.');
       loadAll();
     } catch (err) {
       setError(err.message);
@@ -85,9 +99,16 @@ export function AdminPage() {
   };
 
   const toggleRole = async (u) => {
-    const nextRole = u.role === 'admin' ? 'user' : 'admin';
-    await api.patch(`/admin/users/${u.id}/role`, { role: nextRole });
-    loadAll();
+    setError('');
+    setNotice('');
+    try {
+      const nextRole = u.role === 'admin' ? 'user' : 'admin';
+      await api.patch(`/admin/users/${u.id}/role`, { role: nextRole });
+      setNotice(`Updated @${u.username} to ${nextRole}.`);
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   if (loading) return <LoadingSpinner label="Loading admin console..." />;
@@ -104,6 +125,7 @@ export function AdminPage() {
       </div>
 
       {error && <div className="p-4 rounded-xl bg-rose-500/10 text-rose-500 text-sm">{error}</div>}
+      {notice && <div className="p-4 rounded-xl bg-emerald-500/10 text-emerald-500 text-sm">{notice}</div>}
 
       <div className="flex flex-wrap gap-2">
         {['stats', 'problems', 'contests', 'users'].map((t) => (

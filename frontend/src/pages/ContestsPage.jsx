@@ -9,6 +9,7 @@ export function ContestsPage() {
   const [contests, setContests] = useState([]);
   const [dbConnected, setDbConnected] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [tab, setTab] = useState('all');
 
   useEffect(() => {
@@ -18,6 +19,7 @@ export function ContestsPage() {
         setContests(d.contests || []);
         setDbConnected(d.databaseConnected !== false);
       })
+      .catch((err) => setError(err.message || 'Failed to load contests.'))
       .finally(() => setLoading(false));
   }, []);
 
@@ -59,6 +61,10 @@ export function ContestsPage() {
           title="Database not connected"
           message="Connect Supabase and create contests in the Admin Panel to schedule live competitions."
         />
+      )}
+
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm">{error}</div>
       )}
 
       {loading ? (

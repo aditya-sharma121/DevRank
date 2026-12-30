@@ -9,16 +9,21 @@ export function LeaderboardPage() {
   const [rows, setRows] = useState([]);
   const [dbConnected, setDbConnected] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     setLoading(true);
+    setError('');
     api
       .get(`/users/leaderboard?period=${period}`)
       .then((d) => {
         setRows(d.leaderboard || []);
         setDbConnected(d.databaseConnected !== false);
       })
-      .catch(() => setRows([]))
+      .catch((err) => {
+        setRows([]);
+        setError(err.message || 'Failed to load leaderboard.');
+      })
       .finally(() => setLoading(false));
   }, [period]);
 
@@ -58,6 +63,10 @@ export function LeaderboardPage() {
           title="Database not connected"
           message="Connect Supabase to display live developer rankings. DevRank never displays fake leaderboard users."
         />
+      )}
+
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm">{error}</div>
       )}
 
       {loading ? (
