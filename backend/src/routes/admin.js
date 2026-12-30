@@ -144,6 +144,21 @@ router.post('/problems/:id/test-cases', async (req, res) => {
   return res.status(201).json({ testCase: data });
 });
 
+router.patch('/test-cases/:id', async (req, res) => {
+  const parsed = testCaseSchema.partial().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid test case update.', details: parsed.error.flatten() });
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from('test_cases')
+    .update(parsed.data)
+    .eq('id', req.params.id)
+    .select()
+    .single();
+  if (error) return res.status(400).json({ error: error.message });
+  return res.json({ testCase: data });
+});
+
 router.delete('/test-cases/:id', async (req, res) => {
   const supabase = getSupabaseAdmin();
   const { error } = await supabase.from('test_cases').delete().eq('id', req.params.id);

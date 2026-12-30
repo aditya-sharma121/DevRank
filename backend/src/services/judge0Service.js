@@ -135,16 +135,19 @@ export async function executeWithJudge0({
 
   if (!response.ok) {
     const contentType = response.headers.get('content-type') || '';
+    const retryAfter = response.headers.get('retry-after');
     const bodyText = await response.text().catch(() => '');
     const isHtml = contentType.includes('text/html') || /^\s*<!doctype html/i.test(bodyText);
     const detail = isHtml
       ? 'Upstream execution service is temporarily unavailable.'
       : bodyText.replace(/\s+/g, ' ').trim().slice(0, 200);
+    const retryHint = retryAfter ? ` Retry after ${retryAfter}s.` : '';
     const err = new Error(
-      `Judge0 execution service returned HTTP ${response.status}.${detail ? ` ${detail}` : ''}`
+      `Judge0 execution service returned HTTP ${response.status}.${detail ? ` ${detail}` : ''}${retryHint} Configure a self-hosted Judge0 instance or RapidAPI Judge0 key in backend/.env for reliable execution.`
     );
     err.statusCode = 503;
     err.code = 'EXECUTION_SERVICE_ERROR';
+    err.retryAfter = retryAfter ? Number.parseInt(retryAfter, 10) || null : null;
     throw err;
   }
 

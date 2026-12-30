@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeOutput, mapJudge0Status } from '../src/services/judge0Service.js';
+import { normalizeOutput, mapJudge0Status, LANGUAGE_MAP } from '../src/services/judge0Service.js';
 import { allProblems } from '../src/data/problems.js';
 
 test('normalizeOutput strips trailing spaces and CRLF line endings', () => {
@@ -14,6 +14,13 @@ test('mapJudge0Status maps standard verdicts accurately', () => {
   assert.equal(mapJudge0Status(5), 'Time Limit Exceeded');
   assert.equal(mapJudge0Status(6), 'Compilation Error');
   assert.equal(mapJudge0Status(11), 'Runtime Error');
+});
+
+test('LANGUAGE_MAP defines valid Judge0 IDs for python, cpp, java, c', () => {
+  assert.equal(LANGUAGE_MAP.python.id, 71);
+  assert.equal(LANGUAGE_MAP.cpp.id, 54);
+  assert.equal(LANGUAGE_MAP.java.id, 62);
+  assert.equal(LANGUAGE_MAP.c.id, 50);
 });
 
 test('DevRank problem catalog has at least 30 original valid problems', () => {

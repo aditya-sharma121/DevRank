@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Shield, Trash2, Plus } from 'lucide-react';
+import { Shield, Trash2, Plus, FlaskConical, Eye, EyeOff, Pencil, X, Check } from 'lucide-react';
 import { api } from '../services/api.js';
 import { LoadingSpinner, DifficultyBadge } from '../components/Badges.jsx';
+
+const emptyTcForm = {
+  input: '',
+  expected_output: '',
+  is_hidden: false,
+  explanation: '',
+  order_index: 0,
+};
 
 export function AdminPage() {
   const [tab, setTab] = useState('stats');
@@ -11,6 +19,13 @@ export function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  // Test cases manager state
+  const [selectedProblemId, setSelectedProblemId] = useState('');
+  const [testCases, setTestCases] = useState([]);
+  const [tcLoading, setTcLoading] = useState(false);
+  const [tcForm, setTcForm] = useState(emptyTcForm);
+  const [editingTcId, setEditingTcId] = useState(null);
 
   const [newProb, setNewProb] = useState({
     slug: '',
@@ -40,8 +55,12 @@ export function AdminPage() {
         api.get('/admin/users'),
       ]);
       setStats(st.stats);
-      setProblems(pr.problems || []);
+      const probList = pr.problems || [];
+      setProblems(probList);
       setUsers(us.users || []);
+      if (!selectedProblemId && probList.length > 0) {
+        setSelectedProblemId(probList[0].id);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -51,7 +70,32 @@ export function AdminPage() {
 
   useEffect(() => {
     loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadTestCases = async (problemId) => {
+    if (!problemId) {
+      setTestCases([]);
+      return;
+    }
+    setTcLoading(true);
+    setError('');
+    try {
+      const res = await api.get(`/admin/problems/${problemId}/test-cases`);
+      setTestCases(res.testCases || []);
+    } catch (err) {
+      setError(err.message);
+      setTestCases([]);
+    } finally {
+      setTcLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'test-cases' && selectedProblemId) {
+      loadTestCases(selectedProblemId);
+    }
+  }, [tab, selectedProblemId]);
 
   const handleAddProblem = async (e) => {
     e.preventDefault();
@@ -74,7 +118,66 @@ export function AdminPage() {
     try {
       await api.del(`/admin/problems/${id}`);
       setNotice('Problem deleted.');
+      if (selectedProblemId === id) setSelectedProblemId('');
       loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSaveTestCase = async (e) => {
+    e.preventDefault();
+    if (!selectedProblemId) return;
+    setError('');
+    setNotice('');
+    const payload = {
+      input: tcForm.input,
+      expected_output: tcForm.expected_output,
+      is_hidden: Boolean(tcForm.is_hidden),
+      explanation: tcForm.explanation || '',
+      order_index: Number.parseInt(tcForm.order_index, 10) || 0,
+    };
+    try {
+      if (editingTcId) {
+        await api.patch(`/admin/test-cases/${editingTcId}`, payload);
+        setNotice('Test case updated.');
+      } else {
+        await api.post(`/admin/problems/${selectedProblemId}/test-cases`, payload);
+        setNotice('Test case added.');
+      }
+      setTcForm(emptyTcForm);
+      setEditingTcId(null);
+      await loadTestCases(selectedProblemId);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const startEditTestCase = (tc) => {
+    setEditingTcId(tc.id);
+    setTcForm({
+      input: tc.input ?? '',
+      expected_output: tc.expected_output ?? '',
+      is_hidden: Boolean(tc.is_hidden),
+      explanation: tc.explanation ?? '',
+      order_index: tc.order_index ?? 0,
+    });
+  };
+
+  const cancelEditTestCase = () => {
+    setEditingTcId(null);
+    setTcForm(emptyTcForm);
+  };
+
+  const handleDeleteTestCase = async (id) => {
+    if (!window.confirm('Delete this test case permanently?')) return;
+    setError('');
+    setNotice('');
+    try {
+      await api.del(`/admin/test-cases/${id}`);
+      setNotice('Test case deleted.');
+      if (editingTcId === id) cancelEditTestCase();
+      await loadTestCases(selectedProblemId);
     } catch (err) {
       setError(err.message);
     }
@@ -113,6 +216,9 @@ export function AdminPage() {
 
   if (loading) return <LoadingSpinner label="Loading admin console..." />;
 
+  const visibleCount = testCases.filter((t) => !t.is_hidden).length;
+  const hiddenCount = testCases.filter((t) => t.is_hidden).length;
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6 animate-fade-in">
       <div className="flex items-center justify-between">
@@ -128,15 +234,21 @@ export function AdminPage() {
       {notice && <div className="p-4 rounded-xl bg-emerald-500/10 text-emerald-500 text-sm">{notice}</div>}
 
       <div className="flex flex-wrap gap-2">
-        {['stats', 'problems', 'contests', 'users'].map((t) => (
+        {[
+          { key: 'stats', label: 'Stats' },
+          { key: 'problems', label: 'Problems' },
+          { key: 'test-cases', label: 'Test Cases' },
+          { key: 'contests', label: 'Contests' },
+          { key: 'users', label: 'Users' },
+        ].map((t) => (
           <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold capitalize border transition ${
-              tab === t ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-200 dark:border-slate-800'
+            key={t.key}
+            onClick={() => setTab(t.key)}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold border transition ${
+              tab === t.key ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-200 dark:border-slate-800'
             }`}
           >
-            {t}
+            {t.label}
           </button>
         ))}
       </div>
@@ -181,8 +293,17 @@ export function AdminPage() {
                     <td className="py-3 px-4 font-semibold">{p.title}</td>
                     <td className="py-3 px-4"><DifficultyBadge difficulty={p.difficulty} /></td>
                     <td className="py-3 px-4 text-xs text-slate-500">{p.category}</td>
-                    <td className="py-3 px-4 text-right">
-                      <button onClick={() => handleDeleteProblem(p.id)} className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg">
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => {
+                          setSelectedProblemId(p.id);
+                          setTab('test-cases');
+                        }}
+                        className="text-indigo-500 hover:bg-indigo-500/10 px-2.5 py-1.5 rounded-lg text-xs font-semibold mr-2 inline-flex items-center gap-1"
+                      >
+                        <FlaskConical className="w-3.5 h-3.5" /> Tests
+                      </button>
+                      <button onClick={() => handleDeleteProblem(p.id)} className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg align-middle">
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </td>
@@ -190,6 +311,173 @@ export function AdminPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'test-cases' && (
+        <div className="space-y-6">
+          <div className="card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex-1 max-w-md">
+              <label className="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Select Problem</label>
+              <select
+                value={selectedProblemId}
+                onChange={(e) => {
+                  setSelectedProblemId(e.target.value);
+                  cancelEditTestCase();
+                }}
+                className="input-field"
+              >
+                {problems.length === 0 && <option value="">No problems found</option>}
+                {problems.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title} ({p.difficulty})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-3 text-xs font-semibold">
+              <span className="px-3 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 inline-flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5" /> {visibleCount} Visible
+              </span>
+              <span className="px-3 py-1.5 rounded-lg bg-purple-500/10 text-purple-400 inline-flex items-center gap-1.5">
+                <EyeOff className="w-3.5 h-3.5" /> {hiddenCount} Hidden
+              </span>
+            </div>
+          </div>
+
+          {selectedProblemId && (
+            <form onSubmit={handleSaveTestCase} className="card p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold flex items-center gap-2">
+                  {editingTcId ? <Pencil className="w-4 h-4 text-amber-500" /> : <Plus className="w-4 h-4" />}
+                  {editingTcId ? 'Edit Test Case' : 'Add Test Case'}
+                </h2>
+                {editingTcId && (
+                  <button type="button" onClick={cancelEditTestCase} className="text-xs text-slate-500 hover:text-slate-300 inline-flex items-center gap-1">
+                    <X className="w-3.5 h-3.5" /> Cancel edit
+                  </button>
+                )}
+              </div>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">stdin Input</label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={tcForm.input}
+                    onChange={(e) => setTcForm({ ...tcForm, input: e.target.value })}
+                    className="input-field font-mono text-xs"
+                    placeholder="e.g. 4 9\n2 7 11 15"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Expected stdout Output</label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={tcForm.expected_output}
+                    onChange={(e) => setTcForm({ ...tcForm, expected_output: e.target.value })}
+                    className="input-field font-mono text-xs"
+                    placeholder="e.g. 0 1"
+                  />
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-4 items-end">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Explanation (optional, visible tests only)</label>
+                  <input
+                    value={tcForm.explanation}
+                    onChange={(e) => setTcForm({ ...tcForm, explanation: e.target.value })}
+                    className="input-field text-xs"
+                    placeholder="Why this output is expected"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Order Index</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={tcForm.order_index}
+                    onChange={(e) => setTcForm({ ...tcForm, order_index: e.target.value })}
+                    className="input-field text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <label className="inline-flex items-center gap-2 text-sm font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={tcForm.is_hidden}
+                    onChange={(e) => setTcForm({ ...tcForm, is_hidden: e.target.checked })}
+                    className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Hidden test case (never exposed to users via API or RLS)</span>
+                </label>
+                <button type="submit" className="btn-primary">
+                  {editingTcId ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                  {editingTcId ? 'Update Test Case' : 'Save Test Case'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="card overflow-hidden">
+            {tcLoading ? (
+              <LoadingSpinner label="Loading test cases..." />
+            ) : testCases.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-500">
+                No test cases configured for this problem yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                {testCases.map((tc) => (
+                  <div key={tc.id} className="p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 text-xs font-semibold">
+                        <span className="font-mono text-slate-500">#{tc.order_index}</span>
+                        {tc.is_hidden ? (
+                          <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-400 inline-flex items-center gap-1">
+                            <EyeOff className="w-3 h-3" /> Hidden
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 inline-flex items-center gap-1">
+                            <Eye className="w-3 h-3" /> Visible
+                          </span>
+                        )}
+                        {tc.explanation && <span className="text-slate-500 font-normal truncate max-w-md">{tc.explanation}</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => startEditTestCase(tc)}
+                          className="p-1.5 rounded-lg text-amber-500 hover:bg-amber-500/10"
+                          title="Edit test case"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteTestCase(tc.id)}
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10"
+                          title="Delete test case"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-3 text-xs font-mono">
+                      <div>
+                        <div className="text-slate-400 font-sans text-[11px] mb-1">Input</div>
+                        <pre className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 overflow-x-auto whitespace-pre-wrap">{tc.input}</pre>
+                      </div>
+                      <div>
+                        <div className="text-slate-400 font-sans text-[11px] mb-1">Expected Output</div>
+                        <pre className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 overflow-x-auto whitespace-pre-wrap">{tc.expected_output}</pre>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
