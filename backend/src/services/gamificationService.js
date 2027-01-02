@@ -117,7 +117,8 @@ async function awardEligibleBadges(userId, stats) {
     if ((stats[badge.criteria_type] ?? 0) >= badge.criteria_value) {
       try {
         await UserBadge.create({ user_id: userId, badge_id: badge._id });
-        newlyEarned.push({ id: bid, ...badge });
+        const { _id, __v, ...rest } = badge;
+        newlyEarned.push({ id: String(_id), ...rest });
       } catch {
         // ignore duplicate race
       }

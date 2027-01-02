@@ -36,16 +36,21 @@ const testCaseSchema = z.object({
   order_index: z.number().int().min(0).optional().default(0),
 });
 
-const contestSchema = z.object({
-  slug: z.string().min(2).max(120).regex(/^[a-z0-9-]+$/),
-  title: z.string().min(3).max(160),
-  description: z.string().optional().default(''),
-  rules: z.string().optional().default(''),
-  difficulty: z.enum(['Beginner', 'Intermediate', 'Advanced', 'Mixed']).default('Mixed'),
-  start_time: z.string().datetime(),
-  end_time: z.string().datetime(),
-  is_published: z.boolean().optional().default(true),
-});
+const contestSchema = z
+  .object({
+    slug: z.string().min(2).max(120).regex(/^[a-z0-9-]+$/),
+    title: z.string().min(3).max(160),
+    description: z.string().optional().default(''),
+    rules: z.string().optional().default(''),
+    difficulty: z.enum(['Beginner', 'Intermediate', 'Advanced', 'Mixed']).default('Mixed'),
+    start_time: z.string().datetime(),
+    end_time: z.string().datetime(),
+    is_published: z.boolean().optional().default(true),
+  })
+  .refine((data) => new Date(data.end_time).getTime() > new Date(data.start_time).getTime(), {
+    message: 'Contest end_time must be after start_time.',
+    path: ['end_time'],
+  });
 
 // GET /api/admin/stats
 router.get('/stats', async (_req, res) => {

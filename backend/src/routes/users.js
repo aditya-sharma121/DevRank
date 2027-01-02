@@ -101,11 +101,10 @@ router.get('/me/dashboard', requireAuth, async (req, res) => {
       })),
       badges: userBadges
         .filter((ub) => ub.badge_id)
-        .map((ub) => ({
-          id: String(ub.badge_id._id),
-          ...ub.badge_id,
-          earned_at: ub.earned_at,
-        })),
+        .map((ub) => {
+          const { _id, __v, ...rest } = ub.badge_id;
+          return { id: String(_id), ...rest, earned_at: ub.earned_at };
+        }),
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to load dashboard.', details: err.message });
@@ -225,7 +224,10 @@ router.get('/:username', async (req, res) => {
       profile: profileDoc.toJSON(),
       badges: badges
         .filter((b) => b.badge_id)
-        .map((b) => ({ id: String(b.badge_id._id), ...b.badge_id, earned_at: b.earned_at })),
+        .map((b) => {
+          const { _id, __v, ...rest } = b.badge_id;
+          return { id: String(_id), ...rest, earned_at: b.earned_at };
+        }),
       recentSubmissions: recent.map((s) => ({
         id: String(s._id),
         status: s.status,

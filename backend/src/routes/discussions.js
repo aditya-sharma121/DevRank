@@ -250,7 +250,12 @@ router.delete('/:id', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'Forbidden.' });
     }
 
+    const commentDocs = await Comment.find({ discussion_id: existing._id }).select('_id').lean();
+    const commentIds = commentDocs.map((c) => c._id);
+
     await Promise.all([
+      Vote.deleteMany({ target_type: 'discussion', target_id: existing._id }),
+      commentIds.length ? Vote.deleteMany({ target_type: 'comment', target_id: { $in: commentIds } }) : Promise.resolve(),
       Comment.deleteMany({ discussion_id: existing._id }),
       existing.deleteOne(),
     ]);
