@@ -6,7 +6,7 @@ import { DevRankLogo } from '../components/Logo.jsx';
 import { ConfigNotice } from '../components/Badges.jsx';
 
 function AuthShell({ title, subtitle, children }) {
-  const { isSupabaseConfigured } = useAuth();
+  const { isDatabaseReady } = useAuth();
   return (
     <div className="min-h-[calc(100vh-12rem)] flex items-center justify-center px-4 py-12 animate-fade-in">
       <div className="w-full max-w-md space-y-6">
@@ -17,10 +17,10 @@ function AuthShell({ title, subtitle, children }) {
           <h1 className="text-2xl font-extrabold">{title}</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">{subtitle}</p>
         </div>
-        {!isSupabaseConfigured && (
+        {!isDatabaseReady && (
           <ConfigNotice
-            title="Supabase Auth not configured yet"
-            message="Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in frontend/.env to enable real registration, login, and password resets."
+            title="Backend database/auth not configured yet"
+            message="Set MONGODB_URI and JWT_SECRET in backend/.env to enable real registration and login."
           />
         )}
         <div className="card p-6 sm:p-8">{children}</div>
@@ -93,21 +93,20 @@ export function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
   const [busy, setBusy] = useState(false);
   const { signUp } = useAuth();
+  const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
     if (username.length < 3) return setError('Username must be at least 3 characters.');
     if (password.length < 6) return setError('Password must be at least 6 characters.');
 
     setBusy(true);
     try {
       await signUp({ email, password, username, fullName });
-      setSuccess('Account created! Please check your email to verify your address, then sign in.');
+      navigate('/dashboard');
     } catch (err) {
       setError(err.message || 'Registration failed.');
     } finally {
@@ -121,11 +120,6 @@ export function RegisterPage() {
         {error && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> <span>{error}</span>
-          </div>
-        )}
-        {success && (
-          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-sm flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> <span>{success}</span>
           </div>
         )}
         <div>
@@ -167,34 +161,35 @@ export function RegisterPage() {
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
-  const [sent, setSent] = useState(false);
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const { resetPassword } = useAuth();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setMessage('');
     setBusy(true);
     try {
-      await resetPassword(email);
-      setSent(true);
+      const res = await resetPassword(email);
+      setMessage(res.message || 'Password reset request processed.');
     } catch (err) {
-      setError(err.message || 'Could not send reset email.');
+      setError(err.message || 'Could not process reset request.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <AuthShell title="Reset your password" subtitle="Enter your email and we will send a recovery link.">
+    <AuthShell title="Reset your password" subtitle="Enter your email to request a recovery link.">
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-sm">{error}</div>
         )}
-        {sent ? (
+        {message ? (
           <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-sm flex items-start gap-2">
             <CheckCircle2 className="w-5 h-5 shrink-0" />
-            <span>If an account exists for <strong>{email}</strong>, a password reset link has been sent.</span>
+            <span>{message}</span>
           </div>
         ) : (
           <>
@@ -203,7 +198,7 @@ export function ForgotPasswordPage() {
               <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="input-field" placeholder="you@example.com" />
             </div>
             <button type="submit" disabled={busy} className="btn-primary w-full py-2.5">
-              {busy && <Loader2 className="w-4 h-4 animate-spin" />} Send Reset Link
+              {busy && <Loader2 className="w-4 h-4 animate-spin" />} Request Reset Link
             </button>
           </>
         )}

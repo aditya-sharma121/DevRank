@@ -123,7 +123,7 @@ export function DiscussPage() {
       {!dbConnected && (
         <ConfigNotice
           title="Database not connected"
-          message="Connect Supabase to create discussions, post replies, and vote on helpful solutions."
+          message="Set MONGODB_URI in backend/.env to create discussions, post replies, and vote on helpful solutions."
         />
       )}
 

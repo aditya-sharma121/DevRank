@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { env, isSupabaseConfigured } from '../config/env.js';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { env } from '../config/env.js';
+import { isMongoConnected } from '../config/db.js';
+import {
+  Problem, TestCase, Submission, Contest, ContestProblem,
+  ContestParticipant, ContestSubmission, isValidObjectId,
+} from '../models/index.js';
 import { requireAuth, optionalAuth } from '../middleware/auth.js';
 import { codeExecutionLimiter } from '../middleware/rateLimiter.js';
 import {
@@ -25,7 +29,7 @@ const submitSchema = z.object({
   problemSlug: z.string().min(1),
   language: z.enum(['python', 'cpp', 'java', 'c']),
   sourceCode: z.string().min(1, 'Source code cannot be empty').max(env.maxSourceCodeBytes),
-  contestId: z.string().uuid().optional().nullable(),
+  contestId: z.string().optional().nullable(),
 });
 
 // GET /api/execute/languages
@@ -59,10 +63,7 @@ router.post('/run', codeExecutionLimiter, optionalAuth, async (req, res) => {
       memoryLimitKb: 262144,
     });
 
-    return res.json({
-      mode: 'run',
-      ...result,
-    });
+    return res.json({ mode: 'run', ...result });
   } catch (err) {
     const status = err.statusCode || 503;
     return res.status(status).json({
@@ -82,41 +83,29 @@ router.post('/submit', codeExecutionLimiter, requireAuth, async (req, res) => {
     });
   }
 
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     return res.status(503).json({
-      error: 'Database is not configured. Submissions cannot be evaluated or stored.',
-      code: 'SUPABASE_NOT_CONFIGURED',
+      error: 'Database is not connected. Submissions cannot be evaluated or stored.',
+      code: 'MONGODB_NOT_CONNECTED',
     });
   }
 
   const { problemSlug, language, sourceCode, contestId } = parsed.data;
-  const supabase = getSupabaseAdmin();
+  const validContestId = contestId && isValidObjectId(contestId) ? contestId : null;
 
   try {
-    const { data: problem, error: probErr } = await supabase
-      .from('problems')
-      .select('*')
-      .eq('slug', problemSlug)
-      .eq('is_published', true)
-      .maybeSingle();
-
-    if (probErr) throw probErr;
+    const problem = await Problem.findOne({ slug: problemSlug, is_published: true });
     if (!problem) {
       return res.status(404).json({ error: 'Problem not found.' });
     }
 
     // Fetch ALL test cases (visible + hidden) server-side only
-    const { data: testCases, error: tcErr } = await supabase
-      .from('test_cases')
-      .select('id, input, expected_output, is_hidden, order_index')
-      .eq('problem_id', problem.id)
-      .order('order_index', { ascending: true });
+    const dbTests = await TestCase.find({ problem_id: problem._id })
+      .sort({ order_index: 1 })
+      .lean();
 
-    if (tcErr) throw tcErr;
-
-    // If admin hasn't populated DB test cases yet, refuse fake Accepted!
-    const effectiveTests = testCases?.length
-      ? testCases
+    const effectiveTests = dbTests.length
+      ? dbTests
       : allProblems.find((p) => p.slug === problemSlug)?.test_cases || [];
 
     if (!effectiveTests.length) {
@@ -135,120 +124,83 @@ router.post('/submit', codeExecutionLimiter, requireAuth, async (req, res) => {
       memoryLimitKb: problem.memory_limit_kb || 262144,
     });
 
-    // Save submission to database
-    const { data: submission, error: subErr } = await supabase
-      .from('submissions')
-      .insert({
-        user_id: req.user.id,
-        problem_id: problem.id,
-        contest_id: contestId || null,
-        language,
-        source_code: sourceCode,
-        status: evaluation.verdict,
-        passed_count: evaluation.passedCount,
-        total_count: evaluation.totalCount,
-        runtime_ms: evaluation.runtimeMs,
-        memory_kb: evaluation.memoryKb,
-        stdout: evaluation.stdout,
-        stderr: evaluation.stderr,
-        compile_output: evaluation.compileOutput,
-        error_message: evaluation.errorMessage,
-        failed_test_index: evaluation.failedTestIndex,
-      })
-      .select()
-      .single();
+    const submission = await Submission.create({
+      user_id: req.user.id,
+      problem_id: problem._id,
+      contest_id: validContestId,
+      language,
+      source_code: sourceCode,
+      status: evaluation.verdict,
+      passed_count: evaluation.passedCount,
+      total_count: evaluation.totalCount,
+      runtime_ms: evaluation.runtimeMs,
+      memory_kb: evaluation.memoryKb,
+      stdout: evaluation.stdout,
+      stderr: evaluation.stderr,
+      compile_output: evaluation.compileOutput,
+      error_message: evaluation.errorMessage,
+      failed_test_index: evaluation.failedTestIndex,
+    });
 
-    if (subErr) throw subErr;
+    const isAccepted = evaluation.verdict === 'Accepted';
+    await Problem.findByIdAndUpdate(problem._id, {
+      $inc: {
+        total_submissions: 1,
+        accepted_submissions: isAccepted ? 1 : 0,
+      },
+    });
 
-    // Update real problem acceptance statistics
-    const acceptedInc = evaluation.verdict === 'Accepted' ? 1 : 0;
-    await supabase
-      .from('problems')
-      .update({
-        total_submissions: (problem.total_submissions || 0) + 1,
-        accepted_submissions: (problem.accepted_submissions || 0) + acceptedInc,
-      })
-      .eq('id', problem.id);
-
-    // Update user progress & gamification strictly based on verdict
     let gamification = null;
-    if (evaluation.verdict === 'Accepted') {
+    if (isAccepted) {
       gamification = await recordAcceptedSolve({
-        supabase,
         userId: req.user.id,
         problem,
         runtimeMs: evaluation.runtimeMs,
         language,
       });
     } else {
-      await recordAttempt({ supabase, userId: req.user.id, problemId: problem.id });
+      await recordAttempt({ userId: req.user.id, problemId: problem._id });
     }
 
-    // If submitted inside an active contest, record contest submission
-    if (contestId) {
-      const { data: contest } = await supabase
-        .from('contests')
-        .select('id, start_time, end_time')
-        .eq('id', contestId)
-        .maybeSingle();
-
+    // Contest scoring if submitted during an active contest
+    if (validContestId) {
+      const contest = await Contest.findById(validContestId).lean();
       const now = Date.now();
       if (
         contest &&
         now >= new Date(contest.start_time).getTime() &&
         now <= new Date(contest.end_time).getTime()
       ) {
-        const { data: cp } = await supabase
-          .from('contest_problems')
-          .select('points')
-          .eq('contest_id', contestId)
-          .eq('problem_id', problem.id)
-          .maybeSingle();
+        const [cp, prevAccepted] = await Promise.all([
+          ContestProblem.findOne({ contest_id: validContestId, problem_id: problem._id }).lean(),
+          ContestSubmission.findOne({
+            contest_id: validContestId,
+            user_id: req.user.id,
+            problem_id: problem._id,
+            is_accepted: true,
+          }).lean(),
+        ]);
 
-        const { data: prevAccepted } = await supabase
-          .from('contest_submissions')
-          .select('id')
-          .eq('contest_id', contestId)
-          .eq('user_id', req.user.id)
-          .eq('problem_id', problem.id)
-          .eq('is_accepted', true)
-          .maybeSingle();
-
-        const isAccepted = evaluation.verdict === 'Accepted';
         const pointsAwarded = isAccepted && !prevAccepted ? cp?.points || problem.points : 0;
 
-        await supabase.from('contest_submissions').insert({
-          contest_id: contestId,
+        await ContestSubmission.create({
+          contest_id: validContestId,
           user_id: req.user.id,
-          problem_id: problem.id,
-          submission_id: submission.id,
+          problem_id: problem._id,
+          submission_id: submission._id,
           points_awarded: pointsAwarded,
           is_accepted: isAccepted,
         });
 
         if (pointsAwarded > 0) {
-          const { data: participant } = await supabase
-            .from('contest_participants')
-            .select('*')
-            .eq('contest_id', contestId)
-            .eq('user_id', req.user.id)
-            .maybeSingle();
-
           const penaltySec = Math.max(
             0,
             Math.floor((now - new Date(contest.start_time).getTime()) / 1000)
           );
-
-          if (participant) {
-            await supabase
-              .from('contest_participants')
-              .update({
-                score: participant.score + pointsAwarded,
-                solved_count: participant.solved_count + 1,
-                penalty_seconds: participant.penalty_seconds + penaltySec,
-              })
-              .eq('id', participant.id);
-          }
+          await ContestParticipant.findOneAndUpdate(
+            { contest_id: validContestId, user_id: req.user.id },
+            { $inc: { score: pointsAwarded, solved_count: 1, penalty_seconds: penaltySec } }
+          );
         }
       }
     }

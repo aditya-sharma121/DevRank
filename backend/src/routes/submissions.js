@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { Submission, isValidObjectId } from '../models/index.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
@@ -10,21 +10,32 @@ router.get('/', requireAuth, async (req, res) => {
   const maxLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 100);
 
   try {
-    const supabase = getSupabaseAdmin();
-    let query = supabase
-      .from('submissions')
-      .select('id, problem_id, language, status, passed_count, total_count, runtime_ms, memory_kb, failed_test_index, created_at, problems(slug, title, difficulty)')
-      .eq('user_id', req.user.id)
-      .order('created_at', { ascending: false })
-      .limit(maxLimit);
+    const filter = { user_id: req.user.id };
+    if (status && status !== 'All') filter.status = status;
+    if (language && language !== 'All') filter.language = language;
 
-    if (status && status !== 'All') query = query.eq('status', status);
-    if (language && language !== 'All') query = query.eq('language', language);
+    const docs = await Submission.find(filter)
+      .select('problem_id language status passed_count total_count runtime_ms memory_kb failed_test_index created_at')
+      .populate('problem_id', 'slug title difficulty')
+      .sort({ created_at: -1 })
+      .limit(maxLimit)
+      .lean();
 
-    const { data, error } = await query;
-    if (error) throw error;
+    let submissions = docs.map((s) => ({
+      id: String(s._id),
+      language: s.language,
+      status: s.status,
+      passed_count: s.passed_count,
+      total_count: s.total_count,
+      runtime_ms: s.runtime_ms,
+      memory_kb: s.memory_kb,
+      failed_test_index: s.failed_test_index,
+      created_at: s.created_at,
+      problems: s.problem_id
+        ? { slug: s.problem_id.slug, title: s.problem_id.title, difficulty: s.problem_id.difficulty }
+        : null,
+    }));
 
-    let submissions = data || [];
     if (problemSlug) {
       submissions = submissions.filter((s) => s.problems?.slug === problemSlug);
     }
@@ -37,22 +48,29 @@ router.get('/', requireAuth, async (req, res) => {
 
 // GET /api/submissions/:id — Single submission detail (owner or admin)
 router.get('/:id', requireAuth, async (req, res) => {
+  if (!isValidObjectId(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid submission ID.' });
+  }
+
   try {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('submissions')
-      .select('*, problems(slug, title, difficulty)')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const doc = await Submission.findById(req.params.id)
+      .populate('problem_id', 'slug title difficulty');
 
-    if (error) throw error;
-    if (!data) return res.status(404).json({ error: 'Submission not found.' });
+    if (!doc) return res.status(404).json({ error: 'Submission not found.' });
 
-    if (data.user_id !== req.user.id && req.profile?.role !== 'admin') {
+    if (String(doc.user_id) !== req.user.id && req.profile?.role !== 'admin') {
       return res.status(403).json({ error: 'Forbidden.' });
     }
 
-    return res.json({ submission: data });
+    const json = doc.toJSON();
+    return res.json({
+      submission: {
+        ...json,
+        problems: doc.problem_id
+          ? { slug: doc.problem_id.slug, title: doc.problem_id.title, difficulty: doc.problem_id.difficulty }
+          : null,
+      },
+    });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch submission.', details: err.message });
   }

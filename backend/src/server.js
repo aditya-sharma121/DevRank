@@ -2,8 +2,10 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { env, isSupabaseConfigured, isJudge0Configured } from './config/env.js';
+import { env, isMongoConfigured, isJwtConfigured, isJudge0Configured } from './config/env.js';
+import { connectDB, isMongoConnected } from './config/db.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
+import authRouter from './routes/auth.js';
 import problemsRouter from './routes/problems.js';
 import executeRouter from './routes/execute.js';
 import submissionsRouter from './routes/submissions.js';
@@ -14,7 +16,6 @@ import adminRouter from './routes/admin.js';
 
 const app = express();
 
-// Trust proxy headers on Render / Railway / Fly.io
 app.set('trust proxy', 1);
 
 app.use(helmet());
@@ -40,15 +41,19 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'DevRank API',
+    database: 'mongodb',
     timestamp: new Date().toISOString(),
     integrations: {
-      supabaseConfigured: isSupabaseConfigured(),
+      mongodbConfigured: isMongoConfigured(),
+      mongodbConnected: isMongoConnected(),
+      jwtConfigured: isJwtConfigured(),
       judge0Configured: isJudge0Configured(),
       judge0Url: isJudge0Configured() ? env.judge0ApiUrl : null,
     },
   });
 });
 
+app.use('/api/auth', authRouter);
 app.use('/api/problems', problemsRouter);
 app.use('/api/execute', executeRouter);
 app.use('/api/submissions', submissionsRouter);
@@ -70,10 +75,16 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(env.port, () => {
-  console.log(`DevRank API running on http://localhost:${env.port}`);
-  console.log(`  Supabase configured: ${isSupabaseConfigured()}`);
-  console.log(`  Judge0 configured:   ${isJudge0Configured()} (${env.judge0ApiUrl})`);
-});
+async function start() {
+  await connectDB();
+  app.listen(env.port, () => {
+    console.log(`DevRank API running on http://localhost:${env.port}`);
+    console.log(`  MongoDB configured:  ${isMongoConfigured()} (connected: ${isMongoConnected()})`);
+    console.log(`  JWT configured:      ${isJwtConfigured()}`);
+    console.log(`  Judge0 configured:   ${isJudge0Configured()} (${env.judge0ApiUrl})`);
+  });
+}
+
+start();
 
 export default app;

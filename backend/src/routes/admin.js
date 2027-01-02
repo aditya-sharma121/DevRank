@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import {
+  User, Problem, TestCase, Submission, Contest, Discussion, isValidObjectId,
+} from '../models/index.js';
 import { requireAdmin } from '../middleware/auth.js';
 
 const router = Router();
@@ -48,24 +50,14 @@ const contestSchema = z.object({
 // GET /api/admin/stats
 router.get('/stats', async (_req, res) => {
   try {
-    const supabase = getSupabaseAdmin();
     const [users, problems, submissions, contests, discussions] = await Promise.all([
-      supabase.from('profiles').select('id', { count: 'exact', head: true }),
-      supabase.from('problems').select('id', { count: 'exact', head: true }),
-      supabase.from('submissions').select('id', { count: 'exact', head: true }),
-      supabase.from('contests').select('id', { count: 'exact', head: true }),
-      supabase.from('discussions').select('id', { count: 'exact', head: true }),
+      User.countDocuments(),
+      Problem.countDocuments(),
+      Submission.countDocuments(),
+      Contest.countDocuments(),
+      Discussion.countDocuments(),
     ]);
-
-    return res.json({
-      stats: {
-        users: users.count || 0,
-        problems: problems.count || 0,
-        submissions: submissions.count || 0,
-        contests: contests.count || 0,
-        discussions: discussions.count || 0,
-      },
-    });
+    return res.json({ stats: { users, problems, submissions, contests, discussions } });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to load admin stats.', details: err.message });
   }
@@ -73,140 +65,149 @@ router.get('/stats', async (_req, res) => {
 
 // PROBLEMS CRUD
 router.get('/problems', async (_req, res) => {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('problems')
-    .select('*')
-    .order('created_at', { ascending: false });
-  if (error) return res.status(500).json({ error: error.message });
-  return res.json({ problems: data || [] });
+  try {
+    const docs = await Problem.find().sort({ created_at: -1 });
+    return res.json({ problems: docs.map((d) => d.toJSON()) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.post('/problems', async (req, res) => {
   const parsed = problemSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid problem payload.', details: parsed.error.flatten() });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('problems')
-    .insert({ ...parsed.data, created_by: req.user.id })
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.status(201).json({ problem: data });
+  try {
+    const doc = await Problem.create({ ...parsed.data, created_by: req.user.id });
+    return res.status(201).json({ problem: doc.toJSON() });
+  } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ error: 'A problem with this slug already exists.' });
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 router.patch('/problems/:id', async (req, res) => {
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid problem ID.' });
   const parsed = problemSchema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid problem update.', details: parsed.error.flatten() });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('problems')
-    .update(parsed.data)
-    .eq('id', req.params.id)
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ problem: data });
+  try {
+    const doc = await Problem.findByIdAndUpdate(req.params.id, { $set: parsed.data }, { new: true });
+    if (!doc) return res.status(404).json({ error: 'Problem not found.' });
+    return res.json({ problem: doc.toJSON() });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 router.delete('/problems/:id', async (req, res) => {
-  const supabase = getSupabaseAdmin();
-  const { error } = await supabase.from('problems').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ deleted: true });
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid problem ID.' });
+  try {
+    await TestCase.deleteMany({ problem_id: req.params.id });
+    const deleted = await Problem.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Problem not found.' });
+    return res.json({ deleted: true });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 // TEST CASES CRUD
 router.get('/problems/:id/test-cases', async (req, res) => {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('test_cases')
-    .select('*')
-    .eq('problem_id', req.params.id)
-    .order('order_index', { ascending: true });
-  if (error) return res.status(500).json({ error: error.message });
-  return res.json({ testCases: data || [] });
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid problem ID.' });
+  try {
+    const docs = await TestCase.find({ problem_id: req.params.id }).sort({ order_index: 1 });
+    return res.json({ testCases: docs.map((d) => d.toJSON()) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.post('/problems/:id/test-cases', async (req, res) => {
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid problem ID.' });
   const parsed = testCaseSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid test case.', details: parsed.error.flatten() });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('test_cases')
-    .insert({ ...parsed.data, problem_id: req.params.id })
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.status(201).json({ testCase: data });
+  try {
+    const doc = await TestCase.create({ ...parsed.data, problem_id: req.params.id });
+    return res.status(201).json({ testCase: doc.toJSON() });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 router.patch('/test-cases/:id', async (req, res) => {
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid test case ID.' });
   const parsed = testCaseSchema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid test case update.', details: parsed.error.flatten() });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('test_cases')
-    .update(parsed.data)
-    .eq('id', req.params.id)
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ testCase: data });
+  try {
+    const doc = await TestCase.findByIdAndUpdate(req.params.id, { $set: parsed.data }, { new: true });
+    if (!doc) return res.status(404).json({ error: 'Test case not found.' });
+    return res.json({ testCase: doc.toJSON() });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 router.delete('/test-cases/:id', async (req, res) => {
-  const supabase = getSupabaseAdmin();
-  const { error } = await supabase.from('test_cases').delete().eq('id', req.params.id);
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ deleted: true });
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid test case ID.' });
+  try {
+    await TestCase.findByIdAndDelete(req.params.id);
+    return res.json({ deleted: true });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
-// CONTESTS CRUD
+// CONTESTS
 router.post('/contests', async (req, res) => {
   const parsed = contestSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid contest.', details: parsed.error.flatten() });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('contests')
-    .insert({ ...parsed.data, created_by: req.user.id })
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.status(201).json({ contest: data });
+  try {
+    const doc = await Contest.create({
+      ...parsed.data,
+      start_time: new Date(parsed.data.start_time),
+      end_time: new Date(parsed.data.end_time),
+      created_by: req.user.id,
+    });
+    return res.status(201).json({ contest: doc.toJSON() });
+  } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ error: 'A contest with this slug already exists.' });
+    return res.status(400).json({ error: err.message });
+  }
 });
 
-// USERS LIST
+// USERS
 router.get('/users', async (_req, res) => {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('id, username, full_name, role, total_points, solved_count, rating, created_at')
-    .order('created_at', { ascending: false })
-    .limit(100);
-  if (error) return res.status(500).json({ error: error.message });
-  return res.json({ users: data || [] });
+  try {
+    const docs = await User.find()
+      .select('username full_name role total_points solved_count rating created_at')
+      .sort({ created_at: -1 })
+      .limit(100);
+    return res.json({ users: docs.map((d) => d.toJSON()) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 });
 
 router.patch('/users/:id/role', async (req, res) => {
-  const roleSchema = z.object({ role: z.enum(['user', 'admin']) });
-  const parsed = roleSchema.safeParse(req.body);
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid user ID.' });
+  const parsed = z.object({ role: z.enum(['user', 'admin']) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid role.' });
 
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from('profiles')
-    .update({ role: parsed.data.role })
-    .eq('id', req.params.id)
-    .select()
-    .single();
-  if (error) return res.status(400).json({ error: error.message });
-  return res.json({ user: data });
+  try {
+    const doc = await User.findByIdAndUpdate(
+      req.params.id,
+      { $set: { role: parsed.data.role } },
+      { new: true }
+    );
+    if (!doc) return res.status(404).json({ error: 'User not found.' });
+    return res.json({ user: doc.toJSON() });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
 });
 
 export default router;

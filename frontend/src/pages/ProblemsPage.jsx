@@ -88,7 +88,7 @@ export function ProblemsPage() {
       {!dbConnected && (
         <ConfigNotice
           title="Showing built-in 30-problem catalog (Database not connected)"
-          message="Connect Supabase in backend/.env and run database/005_seed_problems.sql to enable user progress, favourites, and persistent submissions."
+          message="Set MONGODB_URI in backend/.env and run npm run seed inside backend/ to enable user progress, favourites, and persistent submissions."
         />
       )}
 

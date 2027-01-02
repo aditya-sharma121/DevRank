@@ -1,22 +1,23 @@
-# DevRank Deployment Guide (Free-Tier Friendly)
+# DevRank Deployment Guide (MongoDB Atlas + Render + Vercel)
 
-## 1. Frontend — Vercel
-1. Push your repo to GitHub.
-2. Import the repo in Vercel and set **Root Directory** to `frontend`.
-3. Add environment variables:
-   - `VITE_API_URL` = `https://<your-backend>.onrender.com/api`
-   - `VITE_SUPABASE_URL` = `https://<project-ref>.supabase.co`
-   - `VITE_SUPABASE_ANON_KEY` = `<anon-public-key>`
-4. `frontend/vercel.json` is already configured for SPA client-side routing.
+## 1. Database — MongoDB Atlas (Free M0 Tier)
+1. Create a free M0 cluster in MongoDB Atlas.
+2. Create a database user and allow network access (`0.0.0.0/0` for Render dynamic IPs or specific egress IPs).
+3. Copy your `MONGODB_URI` connection string (include `/devrank` database name).
+4. Run `npm run seed` locally once pointing to `MONGODB_URI` to populate the 30 problems, test cases, and 12 badges.
 
 ## 2. Backend — Render (Free Tier)
-1. Create a new **Blueprint** or **Web Service** in Render using `render.yaml`.
-2. Root Directory: `backend`, Build: `npm install`, Start: `npm start`.
-3. Configure secrets in Render Dashboard (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `FRONTEND_URL`, `JUDGE0_API_URL`, optional `JUDGE0_API_KEY`/`JUDGE0_API_HOST`).
-4. Verify health at `https://<your-backend>.onrender.com/api/health`.
+1. Import the GitHub repository into Render and select branch `mongodb-migration` (or `main` after merging).
+2. Render automatically reads `render.yaml` (rootDir: `backend`, build: `npm install`, start: `npm start`).
+3. Set environment variables in Render Dashboard:
+   - `MONGODB_URI`
+   - `JWT_SECRET` (generate a strong random 32+ char secret)
+   - `FRONTEND_URL` (your Vercel URL, e.g. `https://devrank.vercel.app`)
+   - `JUDGE0_API_URL` (and `JUDGE0_API_KEY` / `JUDGE0_API_HOST` if using RapidAPI Judge0)
+4. Verify health at `https://<your-render-service>.onrender.com/api/health`.
 
-## 3. Code Execution (Judge0)
-- Never run submitted code directly on the Express server.
-- Recommended options:
-  - Self-hosted Judge0 CE via Docker on a separate sandbox host.
-  - Judge0 CE API (`https://ce.judge0.com`) or RapidAPI free tier.
+## 3. Frontend — Vercel
+1. Import the GitHub repository into Vercel and set **Root Directory** to `frontend`.
+2. Add environment variable:
+   - `VITE_API_URL` = `https://<your-render-service>.onrender.com/api`
+3. Deploy — `frontend/vercel.json` handles SPA client-side routing automatically.

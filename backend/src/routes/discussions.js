@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
-import { isSupabaseConfigured } from '../config/env.js';
+import { isMongoConnected } from '../config/db.js';
+import { Discussion, Comment, Vote, Problem, isValidObjectId } from '../models/index.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 
 const router = Router();
@@ -17,41 +17,56 @@ const createDiscussionSchema = z.object({
 
 const createCommentSchema = z.object({
   content: z.string().min(1).max(4000),
-  parentId: z.string().uuid().optional().nullable(),
+  parentId: z.string().optional().nullable(),
 });
 
 const voteSchema = z.object({
   targetType: z.enum(['discussion', 'comment']),
-  targetId: z.string().uuid(),
+  targetId: z.string().min(1),
   value: z.union([z.literal(1), z.literal(-1)]),
+});
+
+const formatDiscussion = (d) => ({
+  id: String(d._id),
+  title: d.title,
+  content: d.content,
+  category: d.category,
+  tags: d.tags || [],
+  language: d.language,
+  upvotes_count: d.upvotes_count || 0,
+  comments_count: d.comments_count || 0,
+  is_pinned: Boolean(d.is_pinned),
+  is_locked: Boolean(d.is_locked),
+  created_at: d.created_at,
+  profiles: d.user_id
+    ? { username: d.user_id.username, avatar_url: d.user_id.avatar_url, level: d.user_id.level }
+    : null,
+  problems: d.problem_id ? { slug: d.problem_id.slug, title: d.problem_id.title } : null,
 });
 
 // GET /api/discussions
 router.get('/', optionalAuth, async (req, res) => {
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     return res.json({ discussions: [], databaseConnected: false });
   }
 
   const { problemSlug, category, sort = 'recent' } = req.query;
   try {
-    const supabase = getSupabaseAdmin();
-    let query = supabase
-      .from('discussions')
-      .select('id, title, content, category, tags, language, upvotes_count, comments_count, is_pinned, is_locked, created_at, profiles(username, avatar_url, level), problems(slug, title)');
+    const filter = {};
+    if (category && category !== 'All') filter.category = category;
 
-    if (category && category !== 'All') query = query.eq('category', category);
-    if (sort === 'votes') {
-      query = query.order('is_pinned', { ascending: false }).order('upvotes_count', { ascending: false });
-    } else if (sort === 'comments') {
-      query = query.order('is_pinned', { ascending: false }).order('comments_count', { ascending: false });
-    } else {
-      query = query.order('is_pinned', { ascending: false }).order('created_at', { ascending: false });
-    }
+    let sortObj = { is_pinned: -1, created_at: -1 };
+    if (sort === 'votes') sortObj = { is_pinned: -1, upvotes_count: -1 };
+    else if (sort === 'comments') sortObj = { is_pinned: -1, comments_count: -1 };
 
-    const { data, error } = await query.limit(100);
-    if (error) throw error;
+    const docs = await Discussion.find(filter)
+      .populate('user_id', 'username avatar_url level')
+      .populate('problem_id', 'slug title')
+      .sort(sortObj)
+      .limit(100)
+      .lean();
 
-    let discussions = data || [];
+    let discussions = docs.map(formatDiscussion);
     if (problemSlug) {
       discussions = discussions.filter((d) => d.problems?.slug === problemSlug);
     }
@@ -64,28 +79,37 @@ router.get('/', optionalAuth, async (req, res) => {
 
 // GET /api/discussions/:id
 router.get('/:id', optionalAuth, async (req, res) => {
-  if (!isSupabaseConfigured()) {
-    return res.status(503).json({ error: 'Database not configured.' });
-  }
+  if (!isMongoConnected()) return res.status(503).json({ error: 'Database not configured.' });
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid discussion ID.' });
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: discussion, error } = await supabase
-      .from('discussions')
-      .select('*, profiles(username, avatar_url, level), problems(slug, title)')
-      .eq('id', req.params.id)
-      .maybeSingle();
+    const doc = await Discussion.findById(req.params.id)
+      .populate('user_id', 'username avatar_url level')
+      .populate('problem_id', 'slug title')
+      .lean();
 
-    if (error) throw error;
-    if (!discussion) return res.status(404).json({ error: 'Discussion not found.' });
+    if (!doc) return res.status(404).json({ error: 'Discussion not found.' });
 
-    const { data: comments } = await supabase
-      .from('comments')
-      .select('id, discussion_id, parent_id, content, upvotes_count, is_deleted, created_at, user_id, profiles(username, avatar_url, level)')
-      .eq('discussion_id', discussion.id)
-      .order('created_at', { ascending: true });
+    const commentDocs = await Comment.find({ discussion_id: doc._id })
+      .populate('user_id', 'username avatar_url level')
+      .sort({ created_at: 1 })
+      .lean();
 
-    return res.json({ discussion, comments: comments || [] });
+    return res.json({
+      discussion: formatDiscussion(doc),
+      comments: commentDocs.map((c) => ({
+        id: String(c._id),
+        discussion_id: String(c.discussion_id),
+        parent_id: c.parent_id ? String(c.parent_id) : null,
+        content: c.content,
+        upvotes_count: c.upvotes_count || 0,
+        is_deleted: Boolean(c.is_deleted),
+        created_at: c.created_at,
+        profiles: c.user_id
+          ? { username: c.user_id.username, avatar_url: c.user_id.avatar_url, level: c.user_id.level }
+          : null,
+      })),
+    });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to fetch discussion.', details: err.message });
   }
@@ -99,33 +123,28 @@ router.post('/', requireAuth, async (req, res) => {
   }
 
   try {
-    const supabase = getSupabaseAdmin();
     let problemId = null;
     if (parsed.data.problemSlug) {
-      const { data: p } = await supabase
-        .from('problems')
-        .select('id')
-        .eq('slug', parsed.data.problemSlug)
-        .maybeSingle();
-      problemId = p?.id || null;
+      const p = await Problem.findOne({ slug: parsed.data.problemSlug }).select('_id').lean();
+      problemId = p?._id || null;
     }
 
-    const { data, error } = await supabase
-      .from('discussions')
-      .insert({
-        user_id: req.user.id,
-        problem_id: problemId,
-        title: parsed.data.title,
-        content: parsed.data.content,
-        category: parsed.data.category,
-        language: parsed.data.language || null,
-        tags: parsed.data.tags,
-      })
-      .select('*, profiles(username, avatar_url, level), problems(slug, title)')
-      .single();
+    const created = await Discussion.create({
+      user_id: req.user.id,
+      problem_id: problemId,
+      title: parsed.data.title,
+      content: parsed.data.content,
+      category: parsed.data.category,
+      language: parsed.data.language || null,
+      tags: parsed.data.tags,
+    });
 
-    if (error) throw error;
-    return res.status(201).json({ discussion: data });
+    const populated = await Discussion.findById(created._id)
+      .populate('user_id', 'username avatar_url level')
+      .populate('problem_id', 'slug title')
+      .lean();
+
+    return res.status(201).json({ discussion: formatDiscussion(populated) });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to create discussion.', details: err.message });
   }
@@ -133,37 +152,47 @@ router.post('/', requireAuth, async (req, res) => {
 
 // POST /api/discussions/:id/comments
 router.post('/:id/comments', requireAuth, async (req, res) => {
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid discussion ID.' });
+
   const parsed = createCommentSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid comment.', details: parsed.error.flatten() });
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: discussion } = await supabase
-      .from('discussions')
-      .select('id, is_locked')
-      .eq('id', req.params.id)
-      .maybeSingle();
-
+    const discussion = await Discussion.findById(req.params.id);
     if (!discussion) return res.status(404).json({ error: 'Discussion not found.' });
     if (discussion.is_locked && req.profile?.role !== 'admin') {
       return res.status(403).json({ error: 'This discussion is locked.' });
     }
 
-    const { data, error } = await supabase
-      .from('comments')
-      .insert({
-        discussion_id: discussion.id,
-        user_id: req.user.id,
-        parent_id: parsed.data.parentId || null,
-        content: parsed.data.content,
-      })
-      .select('*, profiles(username, avatar_url, level)')
-      .single();
+    const comment = await Comment.create({
+      discussion_id: discussion._id,
+      user_id: req.user.id,
+      parent_id: parsed.data.parentId && isValidObjectId(parsed.data.parentId) ? parsed.data.parentId : null,
+      content: parsed.data.content,
+    });
 
-    if (error) throw error;
-    return res.status(201).json({ comment: data });
+    await Discussion.findByIdAndUpdate(discussion._id, { $inc: { comments_count: 1 } });
+
+    const populated = await Comment.findById(comment._id)
+      .populate('user_id', 'username avatar_url level')
+      .lean();
+
+    return res.status(201).json({
+      comment: {
+        id: String(populated._id),
+        discussion_id: String(populated.discussion_id),
+        parent_id: populated.parent_id ? String(populated.parent_id) : null,
+        content: populated.content,
+        upvotes_count: populated.upvotes_count || 0,
+        is_deleted: false,
+        created_at: populated.created_at,
+        profiles: populated.user_id
+          ? { username: populated.user_id.username, avatar_url: populated.user_id.avatar_url, level: populated.user_id.level }
+          : null,
+      },
+    });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to post comment.', details: err.message });
   }
@@ -172,29 +201,27 @@ router.post('/:id/comments', requireAuth, async (req, res) => {
 // POST /api/discussions/vote
 router.post('/vote', requireAuth, async (req, res) => {
   const parsed = voteSchema.safeParse(req.body);
-  if (!parsed.success) {
+  if (!parsed.success || !isValidObjectId(parsed.data.targetId)) {
     return res.status(400).json({ error: 'Invalid vote payload.' });
   }
 
   const { targetType, targetId, value } = parsed.data;
-  const table = targetType === 'discussion' ? 'discussions' : 'comments';
+  const Model = targetType === 'discussion' ? Discussion : Comment;
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: existing } = await supabase
-      .from('votes')
-      .select('*')
-      .eq('user_id', req.user.id)
-      .eq('target_type', targetType)
-      .eq('target_id', targetId)
-      .maybeSingle();
+    const existing = await Vote.findOne({
+      user_id: req.user.id,
+      target_type: targetType,
+      target_id: targetId,
+    });
 
     if (existing && existing.value === value) {
-      await supabase.from('votes').delete().eq('id', existing.id);
+      await existing.deleteOne();
     } else if (existing) {
-      await supabase.from('votes').update({ value }).eq('id', existing.id);
+      existing.value = value;
+      await existing.save();
     } else {
-      await supabase.from('votes').insert({
+      await Vote.create({
         user_id: req.user.id,
         target_type: targetType,
         target_id: targetId,
@@ -202,14 +229,9 @@ router.post('/vote', requireAuth, async (req, res) => {
       });
     }
 
-    const { data: allVotes } = await supabase
-      .from('votes')
-      .select('value')
-      .eq('target_type', targetType)
-      .eq('target_id', targetId);
-
-    const score = (allVotes || []).reduce((sum, v) => sum + v.value, 0);
-    await supabase.from(table).update({ upvotes_count: score }).eq('id', targetId);
+    const allVotes = await Vote.find({ target_type: targetType, target_id: targetId }).select('value').lean();
+    const score = allVotes.reduce((sum, v) => sum + v.value, 0);
+    await Model.findByIdAndUpdate(targetId, { upvotes_count: score });
 
     return res.json({ upvotes_count: score });
   } catch (err) {
@@ -219,20 +241,19 @@ router.post('/vote', requireAuth, async (req, res) => {
 
 // DELETE /api/discussions/:id
 router.delete('/:id', requireAuth, async (req, res) => {
-  try {
-    const supabase = getSupabaseAdmin();
-    const { data: existing } = await supabase
-      .from('discussions')
-      .select('user_id')
-      .eq('id', req.params.id)
-      .maybeSingle();
+  if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid discussion ID.' });
 
+  try {
+    const existing = await Discussion.findById(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Discussion not found.' });
-    if (existing.user_id !== req.user.id && req.profile?.role !== 'admin') {
+    if (String(existing.user_id) !== req.user.id && req.profile?.role !== 'admin') {
       return res.status(403).json({ error: 'Forbidden.' });
     }
 
-    await supabase.from('discussions').delete().eq('id', req.params.id);
+    await Promise.all([
+      Comment.deleteMany({ discussion_id: existing._id }),
+      existing.deleteOne(),
+    ]);
     return res.json({ deleted: true });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to delete discussion.', details: err.message });

@@ -1,98 +1,100 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { supabase, isSupabaseConfigured } from '../lib/supabase.js';
+import { api, getStoredToken, setStoredToken } from '../services/api.js';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(isSupabaseConfigured);
+  const [loading, setLoading] = useState(true);
+  const [dbReady, setDbReady] = useState(true);
 
-  const loadProfile = useCallback(async (userId) => {
-    if (!supabase || !userId) {
-      setProfile(null);
+  const loadSession = useCallback(async () => {
+    try {
+      const health = await api.get('/health');
+      setDbReady(Boolean(health?.integrations?.mongodbConnected && health?.integrations?.jwtConfigured));
+    } catch {
+      setDbReady(false);
+    }
+
+    const token = getStoredToken();
+    if (!token) {
+      setUser(null);
+      setLoading(false);
       return null;
     }
-    const { data } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
-    setProfile(data || null);
-    return data || null;
+
+    try {
+      const data = await api.get('/auth/me');
+      setUser(data?.user || null);
+      return data?.user || null;
+    } catch {
+      setStoredToken(null);
+      setUser(null);
+      return null;
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    if (!supabase) {
-      setLoading(false);
-      return;
-    }
-
-    supabase.auth.getSession().then(async ({ data }) => {
-      const sessionUser = data?.session?.user || null;
-      setUser(sessionUser);
-      if (sessionUser) await loadProfile(sessionUser.id);
-      setLoading(false);
-    });
-
-    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      const sessionUser = session?.user || null;
-      setUser(sessionUser);
-      if (sessionUser) await loadProfile(sessionUser.id);
-      else setProfile(null);
-    });
-
-    return () => listener?.subscription?.unsubscribe();
-  }, [loadProfile]);
+    loadSession();
+  }, [loadSession]);
 
   const signIn = async (email, password) => {
-    if (!supabase) throw new Error('Supabase Auth is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.');
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+    const data = await api.post('/auth/login', { email, password });
+    setStoredToken(data.token);
+    setUser(data.user);
     return data;
   };
 
   const signUp = async ({ email, password, username, fullName }) => {
-    if (!supabase) throw new Error('Supabase Auth is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.');
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { username, full_name: fullName },
-      },
-    });
-    if (error) throw error;
+    const data = await api.post('/auth/register', { email, password, username, fullName });
+    if (data.token) {
+      setStoredToken(data.token);
+      setUser(data.user);
+    }
     return data;
   };
 
   const signOut = async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // clear local session regardless
+    }
+    setStoredToken(null);
     setUser(null);
-    setProfile(null);
   };
 
   const resetPassword = async (email) => {
-    if (!supabase) throw new Error('Supabase Auth is not configured.');
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/login`,
-    });
-    if (error) throw error;
+    return api.post('/auth/forgot-password', { email });
   };
+
+  const refreshProfile = useCallback(async () => {
+    const token = getStoredToken();
+    if (!token) return null;
+    try {
+      const data = await api.get('/auth/me');
+      setUser(data?.user || null);
+      return data?.user || null;
+    } catch {
+      return null;
+    }
+  }, []);
 
   return (
     <AuthContext.Provider
       value={{
         user,
-        profile,
+        profile: user,
         loading,
-        isAdmin: profile?.role === 'admin',
-        isSupabaseConfigured,
+        isAdmin: user?.role === 'admin',
+        isDatabaseReady: dbReady,
         signIn,
         signUp,
         signOut,
         resetPassword,
-        refreshProfile: () => loadProfile(user?.id),
+        refreshProfile,
       }}
     >
       {children}

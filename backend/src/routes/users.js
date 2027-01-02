@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
-import { isSupabaseConfigured } from '../config/env.js';
+import { isMongoConnected } from '../config/db.js';
+import { User, Submission, UserBadge, UserProgress, Problem } from '../models/index.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
@@ -27,113 +27,112 @@ const updateProfileSchema = z.object({
   website_url: safeHttpUrl,
 });
 
-// GET /api/users/me/dashboard — Real user statistics from PostgreSQL
+// GET /api/users/me/dashboard — Real user statistics from MongoDB
 router.get('/me/dashboard', requireAuth, async (req, res) => {
   try {
-    const supabase = getSupabaseAdmin();
     const userId = req.user.id;
-
-    const [{ data: profile }, { data: submissions }, { data: userBadges }, { data: progress }] =
+    const [profileDoc, submissions, userBadges, progress, totalSubs, acceptedSubs, totalProblems] =
       await Promise.all([
-        supabase.from('profiles').select('*').eq('id', userId).single(),
-        supabase
-          .from('submissions')
-          .select('id, status, language, runtime_ms, created_at, problems(slug, title, difficulty, category)')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false })
-          .limit(30),
-        supabase
-          .from('user_badges')
-          .select('earned_at, badges(*)')
-          .eq('user_id', userId)
-          .order('earned_at', { ascending: false }),
-        supabase
-          .from('user_progress')
-          .select('status, problems(difficulty, category)')
-          .eq('user_id', userId),
+        User.findById(userId),
+        Submission.find({ user_id: userId })
+          .populate('problem_id', 'slug title difficulty category')
+          .sort({ created_at: -1 })
+          .limit(30)
+          .lean(),
+        UserBadge.find({ user_id: userId })
+          .populate('badge_id')
+          .sort({ earned_at: -1 })
+          .lean(),
+        UserProgress.find({ user_id: userId })
+          .populate('problem_id', 'difficulty category')
+          .lean(),
+        Submission.countDocuments({ user_id: userId }),
+        Submission.countDocuments({ user_id: userId, status: 'Accepted' }),
+        Problem.countDocuments({ is_published: true }),
       ]);
 
-    const { count: totalSubs } = await supabase
-      .from('submissions')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', userId);
-
-    const { count: acceptedSubs } = await supabase
-      .from('submissions')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', userId)
-      .eq('status', 'Accepted');
-
-    const { count: totalProblems } = await supabase
-      .from('problems')
-      .select('id', { count: 'exact', head: true })
-      .eq('is_published', true);
-
+    const profile = profileDoc?.toJSON() || req.user;
     const categoryMap = {};
-    for (const row of progress || []) {
-      if (row.status === 'Solved' && row.problems?.category) {
-        categoryMap[row.problems.category] = (categoryMap[row.problems.category] || 0) + 1;
+    for (const row of progress) {
+      if (row.status === 'Solved' && row.problem_id?.category) {
+        categoryMap[row.problem_id.category] = (categoryMap[row.problem_id.category] || 0) + 1;
       }
     }
 
     const acceptanceRate =
-      totalSubs && totalSubs > 0 ? Number(((acceptedSubs / totalSubs) * 100).toFixed(1)) : 0;
+      totalSubs > 0 ? Number(((acceptedSubs / totalSubs) * 100).toFixed(1)) : 0;
 
     return res.json({
       profile,
       stats: {
-        totalSolved: profile?.solved_count || 0,
-        easySolved: profile?.easy_solved || 0,
-        mediumSolved: profile?.medium_solved || 0,
-        hardSolved: profile?.hard_solved || 0,
-        totalSubmissions: totalSubs || 0,
-        acceptedSubmissions: acceptedSubs || 0,
+        totalSolved: profile.solved_count || 0,
+        easySolved: profile.easy_solved || 0,
+        mediumSolved: profile.medium_solved || 0,
+        hardSolved: profile.hard_solved || 0,
+        totalSubmissions: totalSubs,
+        acceptedSubmissions: acceptedSubs,
         acceptanceRate,
-        currentStreak: profile?.current_streak || 0,
-        longestStreak: profile?.longest_streak || 0,
-        totalPoints: profile?.total_points || 0,
-        xp: profile?.xp || 0,
-        level: profile?.level || 1,
-        rating: profile?.rating || 1200,
-        totalProblems: totalProblems || 0,
+        currentStreak: profile.current_streak || 0,
+        longestStreak: profile.longest_streak || 0,
+        totalPoints: profile.total_points || 0,
+        xp: profile.xp || 0,
+        level: profile.level || 1,
+        rating: profile.rating || 1200,
+        totalProblems,
       },
       categoryBreakdown: Object.entries(categoryMap).map(([category, solved]) => ({
         category,
         solved,
       })),
-      recentActivity: submissions || [],
-      badges: (userBadges || []).map((ub) => ({ ...ub.badges, earned_at: ub.earned_at })),
+      recentActivity: submissions.map((s) => ({
+        id: String(s._id),
+        status: s.status,
+        language: s.language,
+        runtime_ms: s.runtime_ms,
+        created_at: s.created_at,
+        problems: s.problem_id
+          ? {
+              slug: s.problem_id.slug,
+              title: s.problem_id.title,
+              difficulty: s.problem_id.difficulty,
+              category: s.problem_id.category,
+            }
+          : null,
+      })),
+      badges: userBadges
+        .filter((ub) => ub.badge_id)
+        .map((ub) => ({
+          id: String(ub.badge_id._id),
+          ...ub.badge_id,
+          earned_at: ub.earned_at,
+        })),
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to load dashboard.', details: err.message });
   }
 });
 
-// PATCH /api/users/me — Update own profile settings
+// PATCH /api/users/me — Update own profile settings (never role/points)
 router.patch('/me', requireAuth, async (req, res) => {
   const parsed = updateProfileSchema.safeParse(req.body);
   if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid profile fields.', details: parsed.error.flatten() });
+    return res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid profile fields.',
+      details: parsed.error.flatten(),
+    });
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('profiles')
-      .update(parsed.data)
-      .eq('id', req.user.id)
-      .select()
-      .single();
-
-    if (error) {
-      if (error.code === '23505') {
-        return res.status(409).json({ error: 'That username is already taken.' });
-      }
-      throw error;
-    }
-
-    return res.json({ profile: data });
+    const updated = await User.findByIdAndUpdate(
+      req.user.id,
+      { $set: parsed.data },
+      { new: true, runValidators: true }
+    );
+    return res.json({ profile: updated.toJSON() });
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'That username is already taken.' });
+    }
     return res.status(500).json({ error: 'Failed to update profile.', details: err.message });
   }
 });
@@ -142,67 +141,58 @@ router.patch('/me', requireAuth, async (req, res) => {
 router.get('/leaderboard', async (req, res) => {
   const period = String(req.query.period || 'all');
 
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     return res.json({ leaderboard: [], period, databaseConnected: false });
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-
     if (period === 'all') {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, username, full_name, avatar_url, total_points, solved_count, rating, current_streak, country, level')
-        .order('total_points', { ascending: false })
-        .order('solved_count', { ascending: false })
+      const users = await User.find()
+        .select('username full_name avatar_url total_points solved_count rating current_streak country level')
+        .sort({ total_points: -1, solved_count: -1 })
         .limit(100);
 
-      if (error) throw error;
-      const leaderboard = (data || []).map((row, idx) => ({ rank: idx + 1, ...row }));
+      const leaderboard = users.map((u, idx) => ({ rank: idx + 1, ...u.toJSON() }));
       return res.json({ leaderboard, period, databaseConnected: true });
     }
 
-    // Time-windowed rankings computed from real accepted submissions
-    const now = Date.now();
     const windowMs =
-      period === 'daily'
-        ? 86400000
-        : period === 'weekly'
-          ? 7 * 86400000
-          : 30 * 86400000;
-    const sinceIso = new Date(now - windowMs).toISOString();
+      period === 'daily' ? 86400000 : period === 'weekly' ? 7 * 86400000 : 30 * 86400000;
+    const since = new Date(Date.now() - windowMs);
 
-    const { data: subs, error } = await supabase
-      .from('submissions')
-      .select('user_id, problem_id, problems(points), profiles(id, username, full_name, avatar_url, rating, country, level)')
-      .eq('status', 'Accepted')
-      .gte('created_at', sinceIso);
-
-    if (error) throw error;
+    const subs = await Submission.find({ status: 'Accepted', created_at: { $gte: since } })
+      .populate('problem_id', 'points')
+      .populate('user_id', 'username full_name avatar_url rating country level')
+      .lean();
 
     const userMap = new Map();
-    for (const s of subs || []) {
-      if (!s.profiles) continue;
-      let entry = userMap.get(s.user_id);
+    for (const s of subs) {
+      if (!s.user_id) continue;
+      const uid = String(s.user_id._id);
+      let entry = userMap.get(uid);
       if (!entry) {
         entry = {
-          ...s.profiles,
+          id: uid,
+          username: s.user_id.username,
+          full_name: s.user_id.full_name,
+          avatar_url: s.user_id.avatar_url,
+          rating: s.user_id.rating,
+          country: s.user_id.country,
+          level: s.user_id.level,
           total_points: 0,
           solvedSet: new Set(),
         };
-        userMap.set(s.user_id, entry);
+        userMap.set(uid, entry);
       }
-      if (!entry.solvedSet.has(s.problem_id)) {
-        entry.solvedSet.add(s.problem_id);
-        entry.total_points += s.problems?.points || 10;
+      const pid = String(s.problem_id?._id || '');
+      if (pid && !entry.solvedSet.has(pid)) {
+        entry.solvedSet.add(pid);
+        entry.total_points += s.problem_id?.points || 10;
       }
     }
 
     const leaderboard = [...userMap.values()]
-      .map(({ solvedSet, ...rest }) => ({
-        ...rest,
-        solved_count: solvedSet.size,
-      }))
+      .map(({ solvedSet, ...rest }) => ({ ...rest, solved_count: solvedSet.size }))
       .sort((a, b) => b.total_points - a.total_points || b.solved_count - a.solved_count)
       .map((row, idx) => ({ rank: idx + 1, ...row }));
 
@@ -214,36 +204,38 @@ router.get('/leaderboard', async (req, res) => {
 
 // GET /api/users/:username — Public profile
 router.get('/:username', async (req, res) => {
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     return res.status(503).json({ error: 'Database not configured.' });
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('id, username, full_name, avatar_url, bio, total_points, xp, level, rating, current_streak, longest_streak, solved_count, easy_solved, medium_solved, hard_solved, country, github_url, linkedin_url, website_url, created_at')
-      .eq('username', req.params.username)
-      .maybeSingle();
+    const profileDoc = await User.findOne({ username: req.params.username });
+    if (!profileDoc) return res.status(404).json({ error: 'User not found.' });
 
-    if (!profile) return res.status(404).json({ error: 'User not found.' });
-
-    const { data: badges } = await supabase
-      .from('user_badges')
-      .select('earned_at, badges(*)')
-      .eq('user_id', profile.id);
-
-    const { data: recent } = await supabase
-      .from('submissions')
-      .select('id, status, language, runtime_ms, created_at, problems(slug, title, difficulty)')
-      .eq('user_id', profile.id)
-      .order('created_at', { ascending: false })
-      .limit(15);
+    const [badges, recent] = await Promise.all([
+      UserBadge.find({ user_id: profileDoc._id }).populate('badge_id').lean(),
+      Submission.find({ user_id: profileDoc._id })
+        .populate('problem_id', 'slug title difficulty')
+        .sort({ created_at: -1 })
+        .limit(15)
+        .lean(),
+    ]);
 
     return res.json({
-      profile,
-      badges: (badges || []).map((b) => ({ ...b.badges, earned_at: b.earned_at })),
-      recentSubmissions: recent || [],
+      profile: profileDoc.toJSON(),
+      badges: badges
+        .filter((b) => b.badge_id)
+        .map((b) => ({ id: String(b.badge_id._id), ...b.badge_id, earned_at: b.earned_at })),
+      recentSubmissions: recent.map((s) => ({
+        id: String(s._id),
+        status: s.status,
+        language: s.language,
+        runtime_ms: s.runtime_ms,
+        created_at: s.created_at,
+        problems: s.problem_id
+          ? { slug: s.problem_id.slug, title: s.problem_id.title, difficulty: s.problem_id.difficulty }
+          : null,
+      })),
     });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to load profile.', details: err.message });

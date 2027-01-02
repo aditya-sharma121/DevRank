@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { getSupabaseAdmin } from '../config/supabase.js';
-import { isSupabaseConfigured } from '../config/env.js';
+import { isMongoConnected } from '../config/db.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
+import { Problem, TestCase, DailyChallenge, UserProgress, UserFavourite } from '../models/index.js';
 import { allProblems } from '../data/problems.js';
 
 const router = Router();
@@ -40,26 +40,32 @@ const formatCatalogProblem = (p) => ({
 });
 
 // GET /api/problems/daily
-router.get('/daily', optionalAuth, async (req, res) => {
+router.get('/daily', optionalAuth, async (_req, res) => {
   const today = new Date().toISOString().slice(0, 10);
-  if (isSupabaseConfigured()) {
-    const supabase = getSupabaseAdmin();
-    const { data } = await supabase
-      .from('daily_challenges')
-      .select('challenge_date, bonus_points, problems(id, slug, title, difficulty, category, points)')
-      .eq('challenge_date', today)
-      .maybeSingle();
-
-    if (data?.problems) {
-      return res.json({
-        date: data.challenge_date,
-        bonusPoints: data.bonus_points,
-        problem: data.problems,
-      });
+  if (isMongoConnected()) {
+    try {
+      const daily = await DailyChallenge.findOne({ challenge_date: today })
+        .populate('problem_id', 'slug title difficulty category points')
+        .lean();
+      if (daily?.problem_id) {
+        return res.json({
+          date: daily.challenge_date,
+          bonusPoints: daily.bonus_points,
+          problem: {
+            id: String(daily.problem_id._id),
+            slug: daily.problem_id.slug,
+            title: daily.problem_id.title,
+            difficulty: daily.problem_id.difficulty,
+            category: daily.problem_id.category,
+            points: daily.problem_id.points,
+          },
+        });
+      }
+    } catch {
+      // fall through to deterministic catalog pick
     }
   }
 
-  // Fallback to deterministic daily pick from our original 30-problem set
   const dayIndex = Math.floor(Date.now() / 86400000) % allProblems.length;
   const pick = allProblems[dayIndex];
   return res.json({
@@ -80,7 +86,7 @@ router.get('/daily', optionalAuth, async (req, res) => {
 router.get('/', optionalAuth, async (req, res) => {
   const { search = '', difficulty = '', category = '', sort = 'title', status = '' } = req.query;
 
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     let list = allProblems.map(formatCatalogProblem);
     if (search) {
       const q = String(search).toLowerCase();
@@ -91,12 +97,8 @@ router.get('/', optionalAuth, async (req, res) => {
           p.tags.some((t) => t.toLowerCase().includes(q))
       );
     }
-    if (difficulty && difficulty !== 'All') {
-      list = list.filter((p) => p.difficulty === difficulty);
-    }
-    if (category && category !== 'All') {
-      list = list.filter((p) => p.category === category);
-    }
+    if (difficulty && difficulty !== 'All') list = list.filter((p) => p.difficulty === difficulty);
+    if (category && category !== 'All') list = list.filter((p) => p.category === category);
     if (sort === 'difficulty') {
       const order = { Easy: 1, Medium: 2, Hard: 3 };
       list.sort((a, b) => order[a.difficulty] - order[b.difficulty]);
@@ -114,48 +116,52 @@ router.get('/', optionalAuth, async (req, res) => {
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    let query = supabase
-      .from('problems')
-      .select('id, slug, title, difficulty, category, tags, points, total_submissions, accepted_submissions, created_at')
-      .eq('is_published', true);
-
-    if (difficulty && difficulty !== 'All') {
-      query = query.eq('difficulty', difficulty);
-    }
-    if (category && category !== 'All') {
-      query = query.eq('category', category);
-    }
+    const filter = { is_published: true };
+    if (difficulty && difficulty !== 'All') filter.difficulty = difficulty;
+    if (category && category !== 'All') filter.category = category;
     if (search) {
-      const safe = String(search).replace(/[%_,]/g, '').trim();
-      if (safe) {
-        query = query.or(`title.ilike.%${safe}%,category.ilike.%${safe}%`);
+      const escaped = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (escaped) {
+        const regex = new RegExp(escaped, 'i');
+        filter.$or = [{ title: regex }, { category: regex }, { tags: regex }];
       }
     }
 
-    const { data, error } = await query;
-    if (error) throw error;
+    const docs = await Problem.find(filter)
+      .select('slug title difficulty category tags points total_submissions accepted_submissions created_at')
+      .lean();
 
     let progressMap = {};
     let favSet = new Set();
     if (req.user) {
-      const [{ data: prog }, { data: favs }] = await Promise.all([
-        supabase.from('user_progress').select('problem_id, status').eq('user_id', req.user.id),
-        supabase.from('user_favourites').select('problem_id').eq('user_id', req.user.id),
+      const [prog, favs] = await Promise.all([
+        UserProgress.find({ user_id: req.user.id }).select('problem_id status').lean(),
+        UserFavourite.find({ user_id: req.user.id }).select('problem_id').lean(),
       ]);
-      progressMap = Object.fromEntries((prog || []).map((r) => [r.problem_id, r.status]));
-      favSet = new Set((favs || []).map((f) => f.problem_id));
+      progressMap = Object.fromEntries(prog.map((r) => [String(r.problem_id), r.status]));
+      favSet = new Set(favs.map((f) => String(f.problem_id)));
     }
 
-    let list = (data || []).map((p) => ({
-      ...p,
-      acceptance_rate:
-        p.total_submissions > 0
-          ? Number(((p.accepted_submissions / p.total_submissions) * 100).toFixed(1))
-          : null,
-      user_status: progressMap[p.id] || 'Unsolved',
-      is_favourite: favSet.has(p.id),
-    }));
+    let list = docs.map((p) => {
+      const pid = String(p._id);
+      return {
+        id: pid,
+        slug: p.slug,
+        title: p.title,
+        difficulty: p.difficulty,
+        category: p.category,
+        tags: p.tags || [],
+        points: p.points,
+        total_submissions: p.total_submissions || 0,
+        accepted_submissions: p.accepted_submissions || 0,
+        acceptance_rate:
+          p.total_submissions > 0
+            ? Number(((p.accepted_submissions / p.total_submissions) * 100).toFixed(1))
+            : null,
+        user_status: progressMap[pid] || 'Unsolved',
+        is_favourite: favSet.has(pid),
+      };
+    });
 
     if (status && status !== 'All') {
       if (status === 'Favourites') list = list.filter((p) => p.is_favourite);
@@ -173,7 +179,7 @@ router.get('/', optionalAuth, async (req, res) => {
       list.sort((a, b) => a.title.localeCompare(b.title));
     }
 
-    const categories = [...new Set((data || []).map((p) => p.category))].sort();
+    const categories = [...new Set(docs.map((p) => p.category))].sort();
     return res.json({
       problems: list,
       categories,
@@ -189,58 +195,36 @@ router.get('/', optionalAuth, async (req, res) => {
 router.get('/:slug', optionalAuth, async (req, res) => {
   const { slug } = req.params;
 
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     const found = allProblems.find((p) => p.slug === slug);
     if (!found) return res.status(404).json({ error: 'Problem not found.' });
     return res.json({ problem: formatCatalogProblem(found), databaseConnected: false });
   }
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: problem, error } = await supabase
-      .from('problems')
-      .select('*')
-      .eq('slug', slug)
-      .eq('is_published', true)
-      .maybeSingle();
-
-    if (error) throw error;
-    if (!problem) return res.status(404).json({ error: 'Problem not found.' });
+    const problemDoc = await Problem.findOne({ slug, is_published: true });
+    if (!problemDoc) return res.status(404).json({ error: 'Problem not found.' });
 
     // Only return VISIBLE test cases to clients; hidden test cases stay server-side!
-    const { data: visibleTests } = await supabase
-      .from('test_cases')
-      .select('id, input, expected_output, explanation, order_index')
-      .eq('problem_id', problem.id)
-      .eq('is_hidden', false)
-      .order('order_index', { ascending: true });
-
-    const { count: totalTestCount } = await supabase
-      .from('test_cases')
-      .select('id', { count: 'exact', head: true })
-      .eq('problem_id', problem.id);
+    const [visibleTests, totalTestCount] = await Promise.all([
+      TestCase.find({ problem_id: problemDoc._id, is_hidden: false })
+        .select('input expected_output explanation order_index')
+        .sort({ order_index: 1 }),
+      TestCase.countDocuments({ problem_id: problemDoc._id }),
+    ]);
 
     let userStatus = 'Unsolved';
     let isFavourite = false;
     if (req.user) {
-      const [{ data: prog }, { data: fav }] = await Promise.all([
-        supabase
-          .from('user_progress')
-          .select('status')
-          .eq('user_id', req.user.id)
-          .eq('problem_id', problem.id)
-          .maybeSingle(),
-        supabase
-          .from('user_favourites')
-          .select('id')
-          .eq('user_id', req.user.id)
-          .eq('problem_id', problem.id)
-          .maybeSingle(),
+      const [prog, fav] = await Promise.all([
+        UserProgress.findOne({ user_id: req.user.id, problem_id: problemDoc._id }).select('status').lean(),
+        UserFavourite.findOne({ user_id: req.user.id, problem_id: problemDoc._id }).select('_id').lean(),
       ]);
       userStatus = prog?.status || 'Unsolved';
       isFavourite = Boolean(fav);
     }
 
+    const problem = problemDoc.toJSON();
     return res.json({
       problem: {
         ...problem,
@@ -248,8 +232,8 @@ router.get('/:slug', optionalAuth, async (req, res) => {
           problem.total_submissions > 0
             ? Number(((problem.accepted_submissions / problem.total_submissions) * 100).toFixed(1))
             : null,
-        visible_test_cases: visibleTests || [],
-        total_test_cases: totalTestCount || 0,
+        visible_test_cases: visibleTests.map((t) => t.toJSON()),
+        total_test_cases: totalTestCount,
         user_status: userStatus,
         is_favourite: isFavourite,
       },
@@ -263,31 +247,16 @@ router.get('/:slug', optionalAuth, async (req, res) => {
 // POST /api/problems/:slug/favourite
 router.post('/:slug/favourite', requireAuth, async (req, res) => {
   try {
-    const supabase = getSupabaseAdmin();
-    const { data: problem } = await supabase
-      .from('problems')
-      .select('id')
-      .eq('slug', req.params.slug)
-      .maybeSingle();
-
+    const problem = await Problem.findOne({ slug: req.params.slug }).select('_id').lean();
     if (!problem) return res.status(404).json({ error: 'Problem not found.' });
 
-    const { data: existing } = await supabase
-      .from('user_favourites')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .eq('problem_id', problem.id)
-      .maybeSingle();
-
+    const existing = await UserFavourite.findOne({ user_id: req.user.id, problem_id: problem._id });
     if (existing) {
-      await supabase.from('user_favourites').delete().eq('id', existing.id);
+      await existing.deleteOne();
       return res.json({ isFavourite: false });
     }
 
-    await supabase.from('user_favourites').insert({
-      user_id: req.user.id,
-      problem_id: problem.id,
-    });
+    await UserFavourite.create({ user_id: req.user.id, problem_id: problem._id });
     return res.json({ isFavourite: true });
   } catch (err) {
     return res.status(500).json({ error: 'Failed to toggle favourite.', details: err.message });

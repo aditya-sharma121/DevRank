@@ -1,5 +1,7 @@
-import { getSupabaseAdmin, verifySupabaseToken } from '../config/supabase.js';
-import { isSupabaseConfigured } from '../config/env.js';
+import { isMongoConnected } from '../config/db.js';
+import { isJwtConfigured } from '../config/env.js';
+import { User, isValidObjectId } from '../models/index.js';
+import { verifyAccessToken } from '../utils/authTokens.js';
 
 function extractBearerToken(req) {
   const header = req.headers.authorization || '';
@@ -10,19 +12,17 @@ function extractBearerToken(req) {
 
 async function resolveAuth(req) {
   const token = extractBearerToken(req);
-  if (!token || !isSupabaseConfigured()) return null;
+  if (!token || !isMongoConnected() || !isJwtConfigured()) return null;
 
-  const user = await verifySupabaseToken(token);
-  if (!user) return null;
+  const payload = verifyAccessToken(token);
+  const userId = payload?.sub;
+  if (!userId || !isValidObjectId(userId)) return null;
 
-  const supabase = getSupabaseAdmin();
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .single();
+  const userDoc = await User.findById(userId);
+  if (!userDoc) return null;
 
-  return { user, profile: profile || null };
+  const user = userDoc.toJSON();
+  return { user, profile: user };
 }
 
 export async function optionalAuth(req, _res, next) {
@@ -38,10 +38,16 @@ export async function optionalAuth(req, _res, next) {
 }
 
 export async function requireAuth(req, res, next) {
-  if (!isSupabaseConfigured()) {
+  if (!isMongoConnected()) {
     return res.status(503).json({
-      error: 'Database and authentication service (Supabase) is not configured on the server.',
-      code: 'SUPABASE_NOT_CONFIGURED',
+      error: 'Database service (MongoDB) is not connected on the server.',
+      code: 'MONGODB_NOT_CONNECTED',
+    });
+  }
+  if (!isJwtConfigured()) {
+    return res.status(503).json({
+      error: 'Authentication secret (JWT_SECRET) is not configured on the server.',
+      code: 'JWT_NOT_CONFIGURED',
     });
   }
 
