@@ -59,7 +59,7 @@ export function ContestsPage() {
       {!dbConnected && (
         <ConfigNotice
           title="Database not connected"
-          message="Connect Supabase and create contests in the Admin Panel to schedule live competitions."
+          message="Set MONGODB_URI in backend/.env and create contests in the Admin Panel to schedule live competitions."
         />
       )}
 

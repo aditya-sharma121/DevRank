@@ -61,7 +61,7 @@ export function LeaderboardPage() {
       {!dbConnected && (
         <ConfigNotice
           title="Database not connected"
-          message="Connect Supabase to display live developer rankings. DevRank never displays fake leaderboard users."
+          message="Set MONGODB_URI in backend/.env to display live developer rankings. DevRank never displays fake leaderboard users."
         />
       )}
 

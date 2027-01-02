@@ -11,9 +11,9 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
 
-  supabaseUrl: (process.env.SUPABASE_URL || '').trim(),
-  supabaseAnonKey: (process.env.SUPABASE_ANON_KEY || '').trim(),
-  supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+  mongodbUri: (process.env.MONGODB_URI || '').trim(),
+  jwtSecret: (process.env.JWT_SECRET || '').trim(),
+  jwtExpiresIn: (process.env.JWT_EXPIRES_IN || '7d').trim(),
 
   judge0ApiUrl: (process.env.JUDGE0_API_URL || 'https://ce.judge0.com').replace(/\/+$/, ''),
   judge0ApiKey: (process.env.JUDGE0_API_KEY || '').trim(),
@@ -28,8 +28,16 @@ export const env = {
   codeExecRateLimitMax: parseIntEnv(process.env.CODE_EXEC_RATE_LIMIT_MAX, 15),
 };
 
-export const isSupabaseConfigured = () =>
-  Boolean(env.supabaseUrl && env.supabaseServiceRoleKey && !env.supabaseUrl.includes('your-project-ref'));
+export const isMongoConfigured = () =>
+  Boolean(
+    env.mongodbUri &&
+      /^mongodb(\+srv)?:\/\//i.test(env.mongodbUri) &&
+      !env.mongodbUri.includes('<username>') &&
+      !env.mongodbUri.includes('<password>')
+  );
+
+export const isJwtConfigured = () =>
+  Boolean(env.jwtSecret && env.jwtSecret.length >= 16 && !env.jwtSecret.includes('replace-with-'));
 
 export const isJudge0Configured = () =>
   Boolean(env.judge0ApiUrl && /^https?:\/\//i.test(env.judge0ApiUrl));

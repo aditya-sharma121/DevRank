@@ -16,7 +16,7 @@ export function Footer() {
           <Link to="/contests" className="hover:text-indigo-500 transition">Contests</Link>
           <Link to="/leaderboard" className="hover:text-indigo-500 transition">Leaderboard</Link>
           <Link to="/discuss" className="hover:text-indigo-500 transition">Discussions</Link>
-          <span>Built with React, Express, Supabase & Judge0</span>
+          <span>Built with React, Express, MongoDB & Judge0</span>
         </div>
       </div>
     </footer>

@@ -2,48 +2,46 @@
 
 > **Practice. Compete. Improve.**
 
-DevRank is a full-stack competitive programming platform built with **React + Vite + Tailwind CSS + Monaco Editor**, **Node.js + Express**, **Supabase PostgreSQL & Auth**, and **Judge0 isolated code execution**.
+DevRank is a full-stack competitive programming platform built with **React + Vite + Tailwind CSS + Monaco Editor**, **Node.js + Express**, **MongoDB (Mongoose)** with **JWT + bcrypt Authentication**, and **Judge0 isolated code execution**.
 
 ## Key Features
 
-- **Authentication & Profiles** — Real Supabase Auth (Register, Login, Forgot Password, JWT verification, RLS).
+- **Backend Authentication** — Register, Login, Logout, JWT verification, bcrypt password hashing, Forgot Password token generation, and server-side RBAC (`user` / `admin`). Users cannot assign themselves admin privileges.
 - **30 Original Coding Problems** — 12 Easy, 12 Medium, 6 Hard with descriptions, constraints, examples, starter code (`Python`, `C++`, `Java`, `C`), and visible + hidden test cases. Zero fake acceptance statistics.
-- **Monaco Code Editor Workspace** — Syntax highlighting, auto-indent, dark/light editor theme, custom stdin, reset code, **Run** & **Submit**.
-- **Isolated Code Execution** — Executes user code via **Judge0 API** (never on the main Express server) with time/memory limits and honest verdicts (`Accepted`, `Wrong Answer`, `Compilation Error`, `Runtime Error`, `Time Limit Exceeded`, `Memory Limit Exceeded`). If Judge0 is unavailable, DevRank displays an honest error instead of faking success.
+- **Monaco Code Editor Workspace** — Syntax highlighting, auto-indent, dark/light theme, custom stdin, reset code, **Run** & **Submit**.
+- **Isolated Code Execution** — Executes user code via **Judge0 API** (never on the Express server) with time/memory limits and honest verdicts. Never fakes `Accepted` when Judge0 is unavailable.
 - **Dynamic Dashboard & Gamification** — Real solved counts, acceptance rate, streaks, XP, levels, achievement badges, and Recharts visualizations.
 - **Global Leaderboard** — Daily, Weekly, Monthly, and All-Time rankings from real accepted submissions.
-- **Coding Contests** — Upcoming/Ongoing/Past states derived strictly from configured timestamps, registration, live countdowns, problem lists, and standings.
+- **Coding Contests** — Upcoming/Ongoing/Past states derived strictly from timestamps, registration, live countdowns, problem lists, and standings.
 - **Discussion Forum** — General and problem-specific posts, threaded replies, sorting, and upvoting.
-- **Admin Dashboard** — Server-side RBAC (`role = 'admin'`) for managing problems, contests, users, and platform stats.
+- **Admin Dashboard** — Server-side RBAC for managing problems, **visible/hidden test cases (create, view, edit, delete)**, contests, users, and platform stats.
 
 ## Project Structure
 
 ```text
 DevRank/
 ├── frontend/            # React + Vite + Tailwind CSS + Monaco Editor
-├── backend/             # Node.js + Express REST API + Judge0 service
-├── database/            # Supabase SQL migrations & 30-problem seed SQL
+├── backend/             # Node.js + Express REST API + Mongoose models + Judge0 service
 ├── documentation/       # API, Setup, and Deployment guides
 ├── .env.example         # Environment variable templates
-├── render.yaml          # Free-tier backend deployment blueprint
+├── render.yaml          # Render free-tier backend blueprint
 └── README.md
 ```
 
-## Quick Start
+## Quick Start (Local)
 
 1. **Copy environment files** using [`.env.example`](.env.example):
-   - Create `frontend/.env`
-   - Create `backend/.env`
-2. **Initialize Supabase Database** (run in SQL Editor in order):
-   - `database/001_initial_schema.sql`
-   - `database/002_rls_policies.sql`
-   - `database/003_functions_triggers.sql`
-   - `database/004_seed_badges.sql`
-   - `database/005_seed_problems.sql`
-3. **Run Backend**:
+   - Create `backend/.env` with `MONGODB_URI`, `JWT_SECRET`, and `JUDGE0_API_URL`.
+   - Create `frontend/.env` with `VITE_API_URL=http://localhost:5000/api`.
+2. **Seed MongoDB** (30 problems, test cases, 12 badges, daily challenge):
    ```bash
    cd backend
    npm install
+   npm run seed
+   ```
+3. **Run Backend**:
+   ```bash
+   cd backend
    npm run dev
    ```
 4. **Run Frontend**:
@@ -53,11 +51,10 @@ DevRank/
    npm run dev
    ```
 
-See [documentation/SETUP.md](documentation/SETUP.md), [documentation/API.md](documentation/API.md), and [documentation/DEPLOYMENT.md](documentation/DEPLOYMENT.md) for complete instructions.
+See [documentation/SETUP.md](documentation/SETUP.md), [documentation/API.md](documentation/API.md), and [documentation/DEPLOYMENT.md](documentation/DEPLOYMENT.md).
 
-## Security Notes
+## Deployment
 
-- Never commit `.env` files, API keys, or `SUPABASE_SERVICE_ROLE_KEY`.
-- Hidden test cases are blocked by Row Level Security and only fetched server-side inside `POST /api/execute/submit`.
-- Admin routes verify JWT + `profiles.role === 'admin'` on the backend; frontend checks are UI-only.
-- Rate limiting is enabled globally (`/api`) and strictly on code execution endpoints.
+- **Database**: MongoDB Atlas (Free M0 cluster) — provide `MONGODB_URI`.
+- **Backend**: Render (use `render.yaml` blueprint, root directory `backend`).
+- **Frontend**: Vercel (root directory `frontend`, set `VITE_API_URL` to your Render API URL).

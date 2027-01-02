@@ -55,7 +55,7 @@ export function DashboardPage() {
             Welcome, {profile?.full_name || profile?.username}
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">
-            All metrics are computed from your real submissions stored in PostgreSQL.
+            All metrics are computed from your real submissions stored in MongoDB.
           </p>
         </div>
         <Link to="/problems" className="btn-primary">Solve Problems</Link>

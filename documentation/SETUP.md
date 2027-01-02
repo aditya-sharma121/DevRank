@@ -1,33 +1,44 @@
-# DevRank Local Setup Guide
+# DevRank Local Setup Guide (MongoDB Edition)
 
 ## Prerequisites
 - Node.js 18+ (tested on Node 24)
 - npm 9+
-- Free [Supabase](https://supabase.com) project
-- Judge0 endpoint (free public CE `https://ce.judge0.com`, RapidAPI Judge0, or self-hosted Docker Judge0)
+- Free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster (or local MongoDB instance)
+- Judge0 endpoint (self-hosted Docker Judge0 CE recommended, or RapidAPI Judge0)
 
-## Step 1: Database Setup (Supabase)
-1. Create a new project on Supabase (Free Tier).
-2. Open **SQL Editor** and run these files in exact order:
-   1. `database/001_initial_schema.sql`
-   2. `database/002_rls_policies.sql`
-   3. `database/003_functions_triggers.sql`
-   4. `database/004_seed_badges.sql`
-   5. `database/005_seed_problems.sql`
-3. To promote your account to Admin after signing up:
-   ```sql
-   UPDATE public.profiles SET role = 'admin' WHERE username = 'your_username';
+## Step 1: Configure Environment Variables
+1. Create `backend/.env` using `.env.example`:
+   ```env
+   PORT=5000
+   NODE_ENV=development
+   FRONTEND_URL=http://localhost:5173
+   MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/devrank?retryWrites=true&w=majority
+   JWT_SECRET=your-random-secret-at-least-32-characters
+   JWT_EXPIRES_IN=7d
+   JUDGE0_API_URL=https://ce.judge0.com
+   ```
+2. Create `frontend/.env`:
+   ```env
+   VITE_API_URL=http://localhost:5000/api
    ```
 
-## Step 2: Configure Environment Variables
-- Copy backend variables from `.env.example` into `backend/.env`.
-- Copy frontend variables from `.env.example` into `frontend/.env`.
+## Step 2: Seed MongoDB
+```bash
+cd backend
+npm install
+npm run seed
+```
+This seeds 30 original problems, their visible + hidden test cases, 12 badges, and today's daily challenge.
+
+To promote a user to admin after registering (in MongoDB Atlas shell / Compass):
+```js
+db.users.updateOne({ username: "your_username" }, { $set: { role: "admin" } })
+```
 
 ## Step 3: Start Backend & Frontend
 ```bash
 # Terminal 1
 cd backend
-npm install
 npm test
 npm run dev
 
@@ -36,5 +47,3 @@ cd frontend
 npm install
 npm run dev
 ```
-
-Frontend runs at `http://localhost:5173` and proxies `/api` to `http://localhost:5000`.

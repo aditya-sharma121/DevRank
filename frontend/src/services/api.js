@@ -1,19 +1,25 @@
-import { supabase } from '../lib/supabase.js';
-
 const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const TOKEN_KEY = 'devrank-token';
 
-async function getAccessToken() {
-  if (!supabase) return null;
+export function getStoredToken() {
   try {
-    const { data } = await supabase.auth.getSession();
-    return data?.session?.access_token || null;
+    return localStorage.getItem(TOKEN_KEY);
   } catch {
     return null;
   }
 }
 
+export function setStoredToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function apiRequest(path, { method = 'GET', body, headers = {} } = {}) {
-  const token = await getAccessToken();
+  const token = getStoredToken();
   const reqHeaders = {
     'Content-Type': 'application/json',
     ...headers,
