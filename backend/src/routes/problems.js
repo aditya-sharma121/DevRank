@@ -193,7 +193,7 @@ router.get('/', optionalAuth, async (req, res) => {
 
 // GET /api/problems/:slug
 router.get('/:slug', optionalAuth, async (req, res) => {
-  const { slug } = req.params;
+  const slug = String(req.params.slug || '').toLowerCase();
 
   if (!isMongoConnected()) {
     const found = allProblems.find((p) => p.slug === slug);
@@ -247,7 +247,7 @@ router.get('/:slug', optionalAuth, async (req, res) => {
 // POST /api/problems/:slug/favourite
 router.post('/:slug/favourite', requireAuth, async (req, res) => {
   try {
-    const problem = await Problem.findOne({ slug: req.params.slug }).select('_id').lean();
+    const problem = await Problem.findOne({ slug: String(req.params.slug || '').toLowerCase() }).select('_id').lean();
     if (!problem) return res.status(404).json({ error: 'Problem not found.' });
 
     const existing = await UserFavourite.findOne({ user_id: req.user.id, problem_id: problem._id });

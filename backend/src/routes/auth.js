@@ -57,8 +57,12 @@ router.post('/register', async (req, res) => {
   const normalizedEmail = email.toLowerCase();
 
   try {
+    const escapedUsername = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const existing = await User.findOne({
-      $or: [{ email: normalizedEmail }, { username }],
+      $or: [
+        { email: normalizedEmail },
+        { username: new RegExp(`^${escapedUsername}$`, 'i') },
+      ],
     }).lean();
 
     if (existing) {
