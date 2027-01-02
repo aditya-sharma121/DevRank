@@ -4,8 +4,15 @@ import { env, isMongoConfigured } from './env.js';
 let isConnecting = false;
 
 export async function connectDB() {
+  if (!env.mongodbUri) {
+    console.error('  MongoDB error: MONGODB_URI is missing. Add your MongoDB Atlas URI to backend/.env.');
+    return false;
+  }
+
   if (!isMongoConfigured()) {
-    console.log('  MongoDB not configured (set MONGODB_URI in backend/.env).');
+    console.error(
+      '  MongoDB error: MONGODB_URI is invalid or still contains placeholder values (<username>/<password>). Expected a mongodb:// or mongodb+srv:// URI.'
+    );
     return false;
   }
 
