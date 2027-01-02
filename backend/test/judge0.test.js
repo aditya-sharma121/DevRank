@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeOutput, mapJudge0Status, LANGUAGE_MAP } from '../src/services/judge0Service.js';
+import { normalizeOutput, mapJudge0Status, LANGUAGE_MAP, executeWithJudge0 } from '../src/services/judge0Service.js';
 import { allProblems } from '../src/data/problems.js';
 
 test('normalizeOutput strips trailing spaces and CRLF line endings', () => {
@@ -36,4 +36,94 @@ test('DevRank problem catalog has at least 30 original valid problems', () => {
     assert.ok(p.test_cases.some((tc) => tc.is_hidden), `${p.slug} needs hidden test case`);
     assert.ok(p.starter_code.python && p.starter_code.cpp && p.starter_code.java && p.starter_code.c);
   }
+});
+
+test('executeWithJudge0 retries transient 502 and succeeds on recovery', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response('<!DOCTYPE html>502 Bad Gateway', {
+        status: 502,
+        headers: { 'content-type': 'text/html', 'retry-after': '1' },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        status: { id: 3, description: 'Accepted' },
+        stdout: Buffer.from('Hello DevRank\n').toString('base64'),
+        time: '0.12',
+        memory: 12000,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  const res = await executeWithJudge0({
+    language: 'java',
+    sourceCode: 'public class Main {}',
+    maxRetries: 2,
+    fetchFn: mockFetch,
+    sleepFn: async () => {},
+  });
+
+  assert.equal(calls, 2);
+  assert.equal(res.verdict, 'Accepted');
+  assert.equal(res.stdout.trim(), 'Hello DevRank');
+});
+
+test('executeWithJudge0 fails honestly after max retries on persistent 502', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls += 1;
+    return new Response('<!DOCTYPE html>502', {
+      status: 502,
+      headers: { 'content-type': 'text/html', 'retry-after': '60' },
+    });
+  };
+
+  await assert.rejects(
+    () =>
+      executeWithJudge0({
+        language: 'java',
+        sourceCode: 'public class Main {}',
+        maxRetries: 2,
+        fetchFn: mockFetch,
+        sleepFn: async () => {},
+      }),
+    (err) => {
+      assert.equal(err.statusCode, 503);
+      assert.equal(err.code, 'EXECUTION_SERVICE_ERROR');
+      assert.equal(err.upstreamStatus, 502);
+      assert.equal(err.attempts, 3);
+      assert.match(err.message, /after 3 attempts/);
+      assert.doesNotMatch(err.message, /<!DOCTYPE html>/i);
+      return true;
+    }
+  );
+  assert.equal(calls, 3);
+});
+
+test('executeWithJudge0 does not retry non-retryable HTTP 400 errors', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: 'invalid payload' }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  await assert.rejects(
+    () =>
+      executeWithJudge0({
+        language: 'java',
+        sourceCode: 'public class Main {}',
+        maxRetries: 2,
+        fetchFn: mockFetch,
+        sleepFn: async () => {},
+      }),
+    (err) => err.statusCode === 503 && err.attempts === 1
+  );
+  assert.equal(calls, 1);
 });

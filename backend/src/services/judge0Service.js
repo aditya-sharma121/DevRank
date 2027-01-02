@@ -55,8 +55,26 @@ export function mapJudge0Status(statusId, statusDesc = '') {
   }
 }
 
+const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_BASE_MS = 400;
+const MAX_RETRY_DELAY_MS = 3000;
+
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function computeRetryDelayMs(attempt, retryAfterHeader) {
+  if (retryAfterHeader) {
+    const seconds = Number.parseFloat(retryAfterHeader);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.round(seconds * 1000), MAX_RETRY_DELAY_MS);
+    }
+  }
+  return Math.min(DEFAULT_RETRY_BASE_MS * 2 ** attempt, MAX_RETRY_DELAY_MS);
+}
+
 /**
  * Executes a single code snippet against Judge0 (NEVER on the local backend process).
+ * Retries transient HTTP 502/503/504 responses with bounded backoff.
  */
 export async function executeWithJudge0({
   language,
@@ -65,6 +83,9 @@ export async function executeWithJudge0({
   expectedOutput = null,
   timeLimitSec = 2,
   memoryLimitKb = 262144,
+  maxRetries = DEFAULT_MAX_RETRIES,
+  fetchFn = fetch,
+  sleepFn = defaultSleep,
 }) {
   if (!isJudge0Configured()) {
     const err = new Error('Code execution service (Judge0) is not configured.');
@@ -104,54 +125,84 @@ export async function executeWithJudge0({
     payload.expected_output = toBase64(expectedOutput);
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), env.executionTimeoutMs);
+  const totalAttempts = Math.max(0, maxRetries) + 1;
+  let response = null;
 
-  let response;
-  try {
-    response = await fetch(
-      `${env.judge0ApiUrl}/submissions?base64_encoded=true&wait=true`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
+  for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), env.executionTimeoutMs);
+
+    try {
+      response = await fetchFn(
+        `${env.judge0ApiUrl}/submissions?base64_encoded=true&wait=true`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        }
+      );
+    } catch (networkErr) {
+      clearTimeout(timeout);
+      const isAbort = networkErr.name === 'AbortError';
+      if (!isAbort && attempt < maxRetries) {
+        await sleepFn(computeRetryDelayMs(attempt, null));
+        continue;
       }
-    );
-  } catch (networkErr) {
-    clearTimeout(timeout);
-    const isAbort = networkErr.name === 'AbortError';
-    const err = new Error(
-      isAbort
-        ? 'Execution service timed out before returning a result.'
-        : 'Unable to reach the Judge0 code execution service. Please check JUDGE0_API_URL or self-hosted instance availability.'
-    );
-    err.statusCode = 503;
-    err.code = isAbort ? 'EXECUTION_TIMEOUT' : 'EXECUTION_SERVICE_UNAVAILABLE';
-    throw err;
-  } finally {
-    clearTimeout(timeout);
-  }
+      const err = new Error(
+        isAbort
+          ? 'Execution service timed out before returning a result.'
+          : 'Unable to reach the Judge0 code execution service. Please check JUDGE0_API_URL or self-hosted instance availability.'
+      );
+      err.statusCode = 503;
+      err.code = isAbort ? 'EXECUTION_TIMEOUT' : 'EXECUTION_SERVICE_UNAVAILABLE';
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+    }
 
-  if (!response.ok) {
-    const contentType = response.headers.get('content-type') || '';
-    const retryAfter = response.headers.get('retry-after');
+    if (response.ok) {
+      break;
+    }
+
+    const canRetry = RETRYABLE_HTTP_STATUSES.has(response.status) && attempt < maxRetries;
+    if (canRetry) {
+      const retryAfter = response.headers?.get?.('retry-after') || null;
+      await sleepFn(computeRetryDelayMs(attempt, retryAfter));
+      continue;
+    }
+
+    const contentType = response.headers?.get?.('content-type') || '';
+    const retryAfter = response.headers?.get?.('retry-after') || null;
     const bodyText = await response.text().catch(() => '');
     const isHtml = contentType.includes('text/html') || /^\s*<!doctype html/i.test(bodyText);
     const detail = isHtml
       ? 'Upstream execution service is temporarily unavailable.'
       : bodyText.replace(/\s+/g, ' ').trim().slice(0, 200);
     const retryHint = retryAfter ? ` Retry after ${retryAfter}s.` : '';
+    const attemptsNote = totalAttempts > 1 && RETRYABLE_HTTP_STATUSES.has(response.status)
+      ? ` (after ${attempt + 1} attempts)`
+      : '';
     const err = new Error(
-      `Judge0 execution service returned HTTP ${response.status}.${detail ? ` ${detail}` : ''}${retryHint} Configure a self-hosted Judge0 instance or RapidAPI Judge0 key in backend/.env for reliable execution.`
+      `Judge0 execution service returned HTTP ${response.status}${attemptsNote}.${detail ? ` ${detail}` : ''}${retryHint} Configure a self-hosted Judge0 instance or RapidAPI Judge0 key in backend/.env for reliable execution.`
     );
     err.statusCode = 503;
     err.code = 'EXECUTION_SERVICE_ERROR';
+    err.upstreamStatus = response.status;
     err.retryAfter = retryAfter ? Number.parseInt(retryAfter, 10) || null : null;
+    err.attempts = attempt + 1;
     throw err;
   }
 
-  const result = await response.json();
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    const err = new Error('Judge0 execution service returned an invalid non-JSON response.');
+    err.statusCode = 503;
+    err.code = 'EXECUTION_SERVICE_ERROR';
+    throw err;
+  }
   const stdout = fromBase64(result.stdout);
   const stderr = fromBase64(result.stderr);
   const compileOutput = fromBase64(result.compile_output);

@@ -42,7 +42,11 @@ export async function apiRequest(path, { method = 'GET', body, headers = {} } = 
   }
 
   if (!res.ok) {
-    const err = new Error(data?.error || `Request failed with status ${res.status}`);
+    const fallbackMsg =
+      res.status >= 500 && !data
+        ? 'Backend server is temporarily unavailable or restarting. Please try again in a moment.'
+        : `Request failed with status ${res.status}`;
+    const err = new Error(data?.error || fallbackMsg);
     err.status = res.status;
     err.code = data?.code;
     err.data = data;

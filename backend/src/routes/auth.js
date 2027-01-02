@@ -90,6 +90,10 @@ router.post('/register', async (req, res) => {
     if (err.code === 11000) {
       return res.status(409).json({ error: 'Email or username is already registered.' });
     }
+    if (err.name === 'ValidationError') {
+      return res.status(400).json({ error: err.message });
+    }
+    console.error('[Auth Register Error]', err.message);
     return res.status(500).json({ error: 'Registration failed.', details: err.message });
   }
 });
